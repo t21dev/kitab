@@ -50,16 +50,18 @@ impl SelectState {
     }
 }
 
-/// Across the page, a point counts for this much of a point down: between
-/// two lines, the one in the pointer's column wins over a slightly nearer
-/// one in the next column.
-const ACROSS_WEIGHT: f32 = 0.25;
-
+/// Lines whose left or right edges are this close (points) line up in one
+/// column.
+const COLUMN_EDGE: f32 = 2.0;
+/// How far (in line heights) a line's column reaches up and down.
+const COLUMN_REACH: f32 = 6.0;
+/// Lines of one column differ in height by at most this share.
+const COLUMN_HEIGHTS: f32 = 0.3;
 /// The boundary nearest to (`x`, `y`) in page points: the line under the
 /// pointer (the nearest one across when several are level, as the cells of a
-/// table row or the columns of a page are), else the line nearest by
-/// distance down plus a quarter of the distance across; then the gap between
-/// characters closest horizontally.
+/// table row are, unless the pointer is in another column), else the line
+/// nearest by distance down plus distance across to its column; then the
+/// gap between characters closest horizontally.
 pub(super) fn boundary_at(chars: &[TextChar], x: f32, y: f32) -> usize {
     if chars.is_empty() {
         return 0;
@@ -73,9 +75,22 @@ pub(super) fn boundary_at(chars: &[TextChar], x: f32, y: f32) -> usize {
             0.0
         }
     };
-    // Lines as runs of characters, with their extent. Score: (not level with
-    // the pointer, distance).
-    let mut best: Option<((bool, f32), usize, usize)> = None;
+    // Lines as runs of characters, with their extent.
+    struct Line {
+        start: usize,
+        end: usize,
+        top: f32,
+        bottom: f32,
+        left: f32,
+        right: f32,
+        dy: f32,
+        dx: f32,
+        /// Across to the line's column: its own extent widened by the lines
+        /// near it that share its left or right edge (a paragraph's short
+        /// last line is in the column of the long lines above it).
+        col_dx: f32,
+    }
+    let mut runs = Vec::new();
     let mut start = 0;
     while start < chars.len() {
         let line = chars[start].line;
@@ -90,26 +105,163 @@ pub(super) fn boundary_at(chars: &[TextChar], x: f32, y: f32) -> usize {
             right = right.max(r.x + r.w);
             end += 1;
         }
-        let (dy, dx) = (off(y, top, bottom), off(x, left, right));
-        let score = if dy == 0.0 {
-            (false, dx)
+        runs.push(Line {
+            start,
+            end,
+            top,
+            bottom,
+            left,
+            right,
+            dy: off(y, top, bottom),
+            dx: off(x, left, right),
+            col_dx: 0.0,
+        });
+        start = end;
+    }
+    for i in 0..runs.len() {
+        let l = &runs[i];
+        let h = l.bottom - l.top;
+        // The lines near it, up and down.
+        let near: Vec<&Line> = runs
+            .iter()
+            .filter(|o| {
+                let gap = (o.top - l.bottom).max(l.top - o.bottom);
+                gap <= COLUMN_REACH * h.max(o.bottom - o.top)
+            })
+            .collect();
+        let (mut lo, mut hi) = (l.left, l.right);
+        for o in &near {
+            let oh = o.bottom - o.top;
+            let aligned =
+                (o.left - l.left).abs() <= COLUMN_EDGE || (o.right - l.right).abs() <= COLUMN_EDGE;
+            // Body text, not a heading in larger type above it that starts
+            // at the same margin and may run across both columns.
+            let alike = (oh - h).abs() <= COLUMN_HEIGHTS * h.max(oh);
+            // Nor a line across the whole page (a caption, a footnote) that
+            // ends at the column's margin: it runs over the next column's
+            // lines.
+            let spans = || {
+                near.iter().any(|p| {
+                    (p.right < l.left || p.left > l.right) && p.left < o.right && p.right > o.left
+                })
+            };
+            if aligned && alike && !spans() {
+                lo = lo.min(o.left);
+                hi = hi.max(o.right);
+            }
+        }
+        runs[i].col_dx = off(x, lo, hi);
+    }
+    // A line level with the pointer but off to one side counts as under it
+    // (a table row's other cells, the end of a short last line) unless the
+    // pointer is in another column, nearer across and about as near down:
+    // between two of its lines, or just past its ragged edge. Columns'
+    // lines don't line up, so most such gaps have a line of the next column
+    // level with them.
+    let beside_nearer_column = |l: &Line| {
+        runs.iter().any(|o| {
+            o.col_dx < l.col_dx
+                && o.dy <= o.bottom - o.top
+                && (o.right < l.left || o.left > l.right)
+        })
+    };
+    // Score: (not level with the pointer, distance, distance across); off
+    // the line, the distance is down plus across to the line's column.
+    let mut best: Option<((bool, f32, f32), usize, usize)> = None;
+    for l in &runs {
+        let level = l.dy == 0.0 && (l.col_dx == 0.0 || !beside_nearer_column(l));
+        let score = if level {
+            (false, l.dx, 0.0)
         } else {
-            (true, dy + dx * ACROSS_WEIGHT)
+            (true, l.dy + l.col_dx, l.dx)
         };
         if best.is_none_or(|(bs, ..)| score < bs) {
-            best = Some((score, start, end));
+            best = Some((score, l.start, l.end));
         }
-        start = end;
     }
     let Some((_, start, end)) = best else {
         return 0;
     };
-    for (i, c) in chars[start..end].iter().enumerate() {
-        if x < c.rect.x + c.rect.w / 2.0 {
-            return start + i;
+    // Along the line: across the page, or down it for text set vertically
+    // (a rotated label or heading).
+    let line = &chars[start..end];
+    let (left, right, top, bottom) = line.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(l, r, t, b), c| {
+            (
+                l.min(c.rect.x),
+                r.max(c.rect.x + c.rect.w),
+                t.min(c.rect.y),
+                b.max(c.rect.y + c.rect.h),
+            )
+        },
+    );
+    let vertical = line.len() > 1 && bottom - top > 2.0 * (right - left);
+    let along = |c: &TextChar| {
+        if vertical {
+            (c.rect.y, c.rect.h)
+        } else {
+            (c.rect.x, c.rect.w)
+        }
+    };
+    let pos = if vertical { y } else { x };
+    // The character nearest along it (the wider one where a mark sits over
+    // its letter), then the side of it the pointer is on: in right-to-left
+    // text (or text running up the page) the far half comes first.
+    let mut near = 0;
+    let mut near_d = f32::MAX;
+    for (i, c) in line.iter().enumerate() {
+        let (lo, len) = along(c);
+        let d = off(pos, lo, lo + len);
+        if d < near_d || (d == near_d && len > along(&line[near]).1) {
+            (near, near_d) = (i, d);
         }
     }
-    end
+    let (lo, len) = along(&line[near]);
+    let far_half = pos >= lo + len / 2.0;
+    let after = far_half != runs_backward(line, near, &along);
+    let mut k = start + near + usize::from(after);
+    // Never between a letter and its marks (accents, vowel signs, harakat).
+    while k > start && k < end && is_mark(chars[k].ch) {
+        k += 1;
+    }
+    k
+}
+
+/// Whether character `i` of a line is laid out backwards along it (right to
+/// left, or up the page): the next character in reading order sits before
+/// it (or the one before after it). Marks drawn over a letter say nothing;
+/// then the script decides.
+fn runs_backward(line: &[TextChar], i: usize, along: &impl Fn(&TextChar) -> (f32, f32)) -> bool {
+    let centre = |c: &TextChar| {
+        let (lo, len) = along(c);
+        lo + len / 2.0
+    };
+    let here = centre(&line[i]);
+    let apart = |c: &&TextChar| !is_mark(c.ch) && (centre(c) - here).abs() > 0.5;
+    if let Some(next) = line[i + 1..].iter().find(apart) {
+        return centre(next) < here;
+    }
+    if let Some(prev) = line[..i].iter().rev().find(apart) {
+        return centre(prev) > here;
+    }
+    matches!(line[i].ch as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// A combining mark or joiner that belongs with the character before it.
+fn is_mark(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F // combining accents
+            | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 // Hebrew points
+            | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8 | 0x06EA..=0x06ED // Arabic harakat
+            | 0x0900..=0x0903 | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963 // Devanagari signs
+            | 0x0981..=0x0983 | 0x09BC | 0x09BE..=0x09CD | 0x09D7 | 0x09E2..=0x09E3 // Bengali signs
+            | 0x200C..=0x200D // joiners
+            | 0xFE00..=0xFE0F // variation selectors
+            | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
 }
 
 /// The word around boundary `i` (letters, digits and joiners).
@@ -603,6 +755,100 @@ mod tests {
         assert_eq!(boundary_at(&c, 2.0, 13.0), 0);
         // Between columns, level with a line: the nearer cell.
         assert_eq!(boundary_at(&c, 160.0, 5.0), 12, "the end of 6,00");
+    }
+
+    #[test]
+    fn right_to_left_lines_select_from_the_right() {
+        // "שלום" in reading order, laid out from the right: ש at 30..40,
+        // ל at 20..30, ו at 10..20, ם at 0..10.
+        let c: Vec<TextChar> = "שלום"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| TextChar {
+                ch,
+                rect: RectPt {
+                    x: 30.0 - i as f32 * 10.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 12.0,
+                },
+                line: 0,
+            })
+            .collect();
+        assert_eq!(
+            boundary_at(&c, 45.0, 5.0),
+            0,
+            "right of the line: its start"
+        );
+        assert_eq!(
+            boundary_at(&c, 37.0, 5.0),
+            0,
+            "right half of the first letter"
+        );
+        assert_eq!(
+            boundary_at(&c, 32.0, 5.0),
+            1,
+            "left half of the first letter"
+        );
+        assert_eq!(boundary_at(&c, 12.0, 5.0), 3, "left half of the third");
+        assert_eq!(boundary_at(&c, -5.0, 5.0), 4, "left of the line: its end");
+    }
+
+    #[test]
+    fn a_mark_stays_with_its_letter() {
+        // "e" + a combining acute drawn over it, then "x".
+        let mut c = lines(&[("e\u{301}x", 0.0, 0.0)]);
+        c[1].rect.x = 0.0;
+        c[1].rect.w = 0.0;
+        c[2].rect.x = 10.0;
+        assert_eq!(
+            boundary_at(&c, 8.0, 5.0),
+            2,
+            "after the e: after its accent too"
+        );
+        assert_eq!(boundary_at(&c, 2.0, 5.0), 0);
+    }
+
+    #[test]
+    fn vertical_text_selects_along_the_line() {
+        // A label set down the page, then one set up it.
+        let at = |ch, y| TextChar {
+            ch,
+            rect: RectPt {
+                x: 0.0,
+                y,
+                w: 8.0,
+                h: 6.0,
+            },
+            line: 0,
+        };
+        let down = vec![at('a', 0.0), at('b', 6.0), at('c', 12.0)];
+        assert_eq!(boundary_at(&down, 4.0, 8.0), 1, "before b");
+        assert_eq!(boundary_at(&down, 4.0, 10.0), 2, "after b");
+        let up = vec![at('a', 12.0), at('b', 6.0), at('c', 0.0)];
+        assert_eq!(boundary_at(&up, 4.0, 8.0), 2, "after b, above its middle");
+        assert_eq!(boundary_at(&up, 4.0, 17.0), 0, "before a, at the bottom");
+    }
+
+    #[test]
+    fn between_lines_of_a_column_stays_in_it() {
+        // Two columns whose lines don't line up: the right one's sit half a
+        // line lower.
+        let c = lines(&[
+            ("left one", 0.0, 0.0),
+            ("left two", 0.0, 14.0),
+            ("left end", 0.0, 28.0),
+            ("right a", 200.0, 7.0),
+            ("right b", 200.0, 21.0),
+            ("right c", 200.0, 35.0),
+        ]);
+        // In the right column, in the gap after "right a" and level with
+        // "left two": the end of "right a", not the end of "left two".
+        assert_eq!(boundary_at(&c, 230.0, 20.0), 24 + 3);
+        assert!(boundary_at(&c, 270.0, 19.5) >= 24);
+        // Right of the right column, level with "left end": still the
+        // right column.
+        assert!(boundary_at(&c, 230.0, 34.0) >= 24);
     }
 
     #[test]
