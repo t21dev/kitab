@@ -210,6 +210,7 @@ pub fn panel(
     search: Option<&gpui::Entity<crate::text_field::TextField>>,
     query: &str,
     scroll: &gpui::ScrollHandle,
+    bar: &crate::scroll_bar::BarState,
     found: Option<Found>,
     toolbar_sel: Option<crate::toolbar::Tool>,
     keys: KeysView,
@@ -382,29 +383,39 @@ pub fn panel(
         .when(!key_editor, |d| {
             d.child(
                 div()
-                    .id("settings-body")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    // Each section (and the search results) rises in when shown.
-                    .child(crate::motion::enter(
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(
                         div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .gap(px(28.0))
-                            .px(px(24.0))
-                            .py(px(22.0))
-                            .child(body),
-                        ElementId::NamedInteger(
-                            "settings-section".into(),
-                            section as u64 + if searching { 100 } else { 0 },
-                        ),
-                        st.animations,
-                        crate::motion::From::Below(6.0),
-                        crate::motion::BASE,
-                        std::time::Duration::ZERO,
-                    )),
+                            .id("settings-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(scroll)
+                            // Each section (and the search results) rises in when shown.
+                            .child(crate::motion::enter(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(28.0))
+                                    .px(px(24.0))
+                                    .py(px(22.0))
+                                    .child(body),
+                                ElementId::NamedInteger(
+                                    "settings-section".into(),
+                                    section as u64 + if searching { 100 } else { 0 },
+                                ),
+                                st.animations,
+                                crate::motion::From::Below(6.0),
+                                crate::motion::BASE,
+                                std::time::Duration::ZERO,
+                            )),
+                    )
+                    .child(crate::scroll_bar::bar("settings-bar", scroll, bar, st)),
             )
         });
 

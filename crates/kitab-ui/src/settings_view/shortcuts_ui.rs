@@ -24,6 +24,8 @@ pub struct KeysEd {
     pub search: Option<(Entity<TextField>, Subscription)>,
     pub rec: Option<Rec>,
     pub scroll: ScrollHandle,
+    /// The list's scroll bar.
+    pub bar: crate::scroll_bar::BarState,
 }
 
 /// Recording a key for a command.
@@ -324,13 +326,27 @@ pub(super) fn editor(ws: &WeakEntity<Workspace>, v: KeysView, st: &Style) -> Any
         )
         .child(
             div()
-                .id("keys-list")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&v.ed.scroll)
-                .px(px(10.0))
-                .child(list),
+                .relative()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("keys-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&v.ed.scroll)
+                        .px(px(10.0))
+                        .child(list),
+                )
+                .child(crate::scroll_bar::bar(
+                    "keys-bar",
+                    &v.ed.scroll,
+                    &v.ed.bar,
+                    st,
+                )),
         );
 
     div()

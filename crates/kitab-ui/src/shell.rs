@@ -254,6 +254,8 @@ pub struct Workspace {
     modal_serials: std::collections::HashMap<&'static str, u64>,
     /// Where the Settings body is scrolled; each section starts at the top.
     settings_scroll: gpui::ScrollHandle,
+    /// The Settings body's scroll bar.
+    settings_bar: crate::scroll_bar::BarState,
     /// The window may close now: unsaved changes were saved or let go.
     close_anyway: bool,
     /// Quit was asked for: once the question about unsaved changes is
@@ -416,6 +418,7 @@ impl Workspace {
             modal_exit: None,
             modal_serials: std::collections::HashMap::new(),
             settings_scroll: gpui::ScrollHandle::new(),
+            settings_bar: Default::default(),
             close_anyway: false,
             quit_after: false,
             window_active: true,
@@ -1436,6 +1439,15 @@ impl Workspace {
         }
     }
 
+    /// The tab strip ran past its room on the last frame. Layout snaps to
+    /// device pixels, so at a fractional scale (125 %) tabs that fit can
+    /// still come out up to a pixel over: that isn't overflow. Counted as
+    /// overflow it brought in the arrows, the crowded layout then fitted,
+    /// the arrows went, and the strip flipped between the two every frame.
+    fn tabs_overflow(&self) -> bool {
+        self.tab_scroll.max_offset().width > px(2.0)
+    }
+
     /// One frame of the strip's glide: the same easing and frame pacing as
     /// the pages' smooth scrolling.
     fn tab_glide_step(&mut self, window: &Window) {
@@ -1593,7 +1605,7 @@ impl Workspace {
         // The strip's arrows (Settings › Tabs) sit beside it, not over it,
         // once it overflows: last frame's overflow decides, and with them
         // shown the strip stays overflowing, so they don't flicker.
-        let arrows = st.tab_arrows && self.tab_scroll.max_offset().width > px(0.5);
+        let arrows = st.tab_arrows && self.tabs_overflow();
         let arrows_w = if arrows {
             2.0 * (TAB_ARROW_W + 4.0)
         } else {
@@ -1914,7 +1926,7 @@ impl Workspace {
         }
 
         // "All tabs" appears once the strip overflows: a menu of every tab.
-        let overflowing = self.tab_scroll.max_offset().width > px(0.5);
+        let overflowing = self.tabs_overflow();
         // The open-tab count (Settings › Tabs), placed at the right below.
         let count = (st.tab_count && !self.tabs.is_empty()).then(|| {
             div()
@@ -7263,6 +7275,7 @@ impl Workspace {
                     .map(|(f, _)| f.read(cx).text())
                     .unwrap_or_default(),
                 &self.settings_scroll,
+                &self.settings_bar,
                 self.settings_found.clone(),
                 self.toolbar_sel,
                 crate::settings_view::KeysView {
