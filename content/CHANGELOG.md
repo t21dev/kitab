@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.2] - 2026-12-09
+
+Selecting text stays in the column you drag in, right-to-left and rotated text select where you point, the tab bar no longer flickers, and Settings shows a scroll bar.
+
+### Fixed
+- **Dragging a selection down a column stays in that column** (PDF, EPUB, FB2, XPS, text). On pages with two or more columns, a sidebar or margin notes, the selection could jump across the page to the next column whenever the pointer passed between two lines. This came in with 1.30.1's fix for tables, which still select in the cell under the pointer.
+- **Past the end of a paragraph's short last line**, a selection ends at that line instead of one further up.
+- **Right-to-left text** (Arabic, Hebrew) selects from the right, and accents and vowel marks stay with their letter.
+- **Text set down or up the page** (rotated table headers, labels along a margin) selects at the letter under the pointer, not from the first letter.
+- **The tab bar no longer flickers** on some display scales (such as 150 %) when you move the pointer over the sidebar, the dock or the scroll bar. The arrows and the All tabs menu came and went with every redraw.
+
+### Changed
+- **Settings and the Shortcuts list show a scroll bar**, like the reader's: it widens under the pointer, you can drag it, and a click on the track jumps there.
+
 ## [1.30.1] - 2026-12-09
 
 Selecting text in tables and columns of a PDF stays where you drag.
