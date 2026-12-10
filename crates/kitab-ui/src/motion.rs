@@ -174,6 +174,30 @@ where
     .into_any_element()
 }
 
+/// Change `el`'s opacity from `from` to `to` in place, no slide (the quick
+/// dock fading to see-through and back). With animations off it is at `to`.
+pub fn opacity<E>(
+    el: E,
+    id: impl Into<ElementId>,
+    on: bool,
+    from: f32,
+    to: f32,
+    duration: Duration,
+) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if !on {
+        return el.opacity(to).into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(duration).with_easing(ease_out_quint()),
+        move |el, v| el.opacity(from + (to - from) * v),
+    )
+    .into_any_element()
+}
+
 /// The delay of item `ix` in a staggered list.
 pub fn stagger(ix: usize) -> Duration {
     STAGGER * ix.min(STAGGER_MAX) as u32

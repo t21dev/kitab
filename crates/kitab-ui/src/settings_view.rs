@@ -553,7 +553,7 @@ fn appearance(
             change(ws, move |s| s.dock = d),
         ));
     }
-    let fade = st.dock_fade;
+    let idle = st.dock_idle;
     let current = st.settings().layout();
     let mut layout_cards = div().flex().flex_wrap().gap(px(12.0));
     // Custom isn't a choice but where changes land: it shows only while
@@ -754,13 +754,23 @@ fn appearance(
                     st,
                 ))
                 .child(well_row(
-                    "Fade the dock while reading",
-                    "It comes back when you move the pointer or press a key.",
-                    switch(
-                        "dock-fade",
-                        fade,
-                        st,
-                        change(ws, move |s| s.dock_fade = !fade),
+                    "The dock while reading",
+                    "After a short pause it fades to see-through or hides. It comes back when you move the pointer or press a key.",
+                    ided(
+                        "dock-idle",
+                        segmented(
+                            crate::settings::DockIdle::ALL
+                                .into_iter()
+                                .map(|v| {
+                                    (
+                                        SharedString::from(v.label()),
+                                        idle == v,
+                                        change(ws, move |s: &mut Style| s.dock_idle = v),
+                                    )
+                                })
+                                .collect(),
+                            st,
+                        ),
                     ),
                     st,
                 )),

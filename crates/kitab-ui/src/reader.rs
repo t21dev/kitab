@@ -3652,7 +3652,7 @@ impl Reader {
                     a.moved(e.position, e.pressed_button == Some(MouseButton::Middle));
                     cx.notify();
                 }
-                r.wake_dock(cx);
+                r.pointer_moved(e.position, cx);
                 if let Some(last) = r.hand_drag {
                     if e.pressed_button == Some(MouseButton::Left) {
                         // The page follows the pointer, both ways.

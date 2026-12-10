@@ -74,8 +74,8 @@ const INDEX: &[(Section, &str, &str)] = &[
     (Section::Appearance, "Compact dock", "dock small"),
     (
         Section::Appearance,
-        "Fade the dock while reading",
-        "dock hide transparent",
+        "The dock while reading",
+        "dock fade hide transparent see-through dim auto-hide idle",
     ),
     (
         Section::Appearance,

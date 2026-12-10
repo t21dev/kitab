@@ -23,7 +23,7 @@ pub struct Style {
     pub page_corners: PageCorners,
     pub animations: bool,
     pub dock: DockAt,
-    pub dock_fade: bool,
+    pub dock_idle: crate::settings::DockIdle,
     pub tabs: TabsAt,
     pub minimal_hides: MinimalHides,
     /// Minimal mode is on (F11). For this session only; not saved.
@@ -214,7 +214,7 @@ impl Style {
             page_corners: s.page_corners,
             animations: s.animations,
             dock: s.dock,
-            dock_fade: s.dock_fade,
+            dock_idle: s.dock_idle,
             tabs: s.tabs,
             minimal_hides: s.minimal,
             minimal: false,
@@ -343,7 +343,7 @@ impl Style {
             page_corners: self.page_corners,
             animations: self.animations,
             dock: self.dock,
-            dock_fade: self.dock_fade,
+            dock_idle: self.dock_idle,
             tabs: self.tabs,
             minimal: self.minimal_hides,
             sidebar: self.sidebar_open,
@@ -453,7 +453,7 @@ impl Style {
         self.ultra = s.flat;
         self.dock_compact = s.dock_compact;
         self.page_nav = s.page_nav;
-        self.dock_fade = s.dock_fade;
+        self.dock_idle = s.dock_idle;
         self.sidebar_open = s.sidebar;
     }
 

@@ -403,6 +403,31 @@ pub enum DockAt {
     Right,
 }
 
+/// What the quick dock does after a short pause without pointer movement or
+/// keys (Settings › Appearance › Quick dock). It comes back on the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockIdle {
+    #[default]
+    Stay,
+    /// Turns see-through, still there to click.
+    Fade,
+    /// Goes away completely.
+    Hide,
+}
+
+impl DockIdle {
+    pub const ALL: [DockIdle; 3] = [Self::Stay, Self::Fade, Self::Hide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stay => "Stay",
+            Self::Fade => "Fade",
+            Self::Hide => "Hide",
+        }
+    }
+}
+
 impl DockAt {
     pub const ALL: [DockAt; 4] = [Self::Top, Self::Bottom, Self::Left, Self::Right];
 
@@ -794,8 +819,8 @@ pub struct Settings {
     /// Opening and closing motion for menus, dialogs, panels and lists.
     pub animations: bool,
     pub dock: DockAt,
-    /// The dock fades out while reading and comes back on pointer movement.
-    pub dock_fade: bool,
+    /// The dock fades or hides while reading; it comes back on pointer movement.
+    pub dock_idle: DockIdle,
     pub tabs: TabsAt,
     pub minimal: MinimalHides,
     /// The sidebar (contents, and tabs when they live there) was open last time.
@@ -973,12 +998,12 @@ impl Settings {
             && !self.flat
             && !self.dock_compact
             && self.page_nav == PageNav::Scrubber
-            && !self.dock_fade;
+            && self.dock_idle == DockIdle::Stay;
         let minimal = !self.animations
             && self.flat
             && self.dock_compact
             && self.page_nav == PageNav::Counter
-            && !self.dock_fade;
+            && self.dock_idle == DockIdle::Stay;
         if full {
             Layout::Full
         } else if minimal {
@@ -996,7 +1021,7 @@ impl Settings {
                 self.flat = false;
                 self.dock_compact = false;
                 self.page_nav = PageNav::Scrubber;
-                self.dock_fade = false;
+                self.dock_idle = DockIdle::Stay;
                 self.sidebar = true;
             }
             Layout::Minimal => {
@@ -1004,7 +1029,7 @@ impl Settings {
                 self.flat = true;
                 self.dock_compact = true;
                 self.page_nav = PageNav::Counter;
-                self.dock_fade = false;
+                self.dock_idle = DockIdle::Stay;
                 self.sidebar = false;
             }
             Layout::Custom => {}
@@ -1022,7 +1047,7 @@ impl Default for Settings {
             page_corners: PageCorners::default(),
             animations: true,
             dock: DockAt::default(),
-            dock_fade: false,
+            dock_idle: DockIdle::Stay,
             tabs: TabsAt::default(),
             minimal: MinimalHides::default(),
             sidebar: true,
@@ -1110,6 +1135,11 @@ struct File {
     page_corners: PageCorners,
     animations: bool,
     dock: DockAt,
+    /// `"stay"`, `"fade"` or `"hide"`. Missing (an older file): from `dock_fade`.
+    #[serde(default)]
+    dock_idle: Option<DockIdle>,
+    /// Before `dock_idle`: true hid the dock. Still written (as true for
+    /// fade or hide) so an older Kitab keeps the dock out of the way.
     dock_fade: bool,
     tabs: TabsAt,
     minimal: MinimalHides,
@@ -1284,7 +1314,8 @@ impl From<Settings> for File {
             page_corners: s.page_corners,
             animations: s.animations,
             dock: s.dock,
-            dock_fade: s.dock_fade,
+            dock_idle: Some(s.dock_idle),
+            dock_fade: s.dock_idle != DockIdle::Stay,
             tabs: s.tabs,
             minimal: s.minimal,
             sidebar_open: s.sidebar,
@@ -1383,7 +1414,11 @@ impl Settings {
             page_corners: f.page_corners,
             animations: f.animations,
             dock: f.dock,
-            dock_fade: f.dock_fade,
+            dock_idle: f.dock_idle.unwrap_or(if f.dock_fade {
+                DockIdle::Hide
+            } else {
+                DockIdle::Stay
+            }),
             tabs: f.tabs,
             minimal: f.minimal,
             sidebar: f.sidebar_open,
@@ -1543,7 +1578,7 @@ mod tests {
             page_corners: PageCorners::Round,
             animations: false,
             dock: DockAt::Right,
-            dock_fade: true,
+            dock_idle: DockIdle::Fade,
             tabs: TabsAt::Sidebar,
             minimal: MinimalHides {
                 tabs: true,
@@ -1782,8 +1817,17 @@ mod tests {
         assert_eq!(s.theme, "dark");
         assert_eq!(s.accent, Accent::default());
         assert_eq!(s.dock, DockAt::Bottom);
-        assert!(!s.dock_fade);
+        assert_eq!(s.dock_idle, DockIdle::Stay);
         assert_eq!(s.tabs, TabsAt::Top);
+    }
+
+    #[test]
+    fn old_dock_fade_becomes_hide() {
+        let s = Settings::from_json(r#"{ "dock_fade": true }"#).expect("parses");
+        assert_eq!(s.dock_idle, DockIdle::Hide);
+        let s =
+            Settings::from_json(r#"{ "dock_fade": true, "dock_idle": "fade" }"#).expect("parses");
+        assert_eq!(s.dock_idle, DockIdle::Fade);
     }
 
     #[test]

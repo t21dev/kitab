@@ -3,14 +3,14 @@
 //! The quick dock (DESIGN.md § Quick dock): the everyday controls in one
 //! floating panel over the page, at the top, the bottom (where it takes in the
 //! page navigator), or upright on the left or right (Settings › Appearance).
-//! With "Fade the dock while reading" it fades after a short pause and comes
-//! back when the pointer moves or a key is pressed.
+//! "The dock while reading" can fade it to see-through or hide it after a
+//! short pause; it comes back when the pointer moves or a key is pressed.
 
 use super::tools::{Click, ToolButton};
 use super::{Reader, ReaderEvent, Status};
 use crate::icons::icon;
 use crate::motion;
-use crate::settings::DockAt;
+use crate::settings::{DockAt, DockIdle};
 use crate::style::Style;
 use crate::toolbar::{DockAlign, Tool};
 use crate::tooltip::Tip;
@@ -21,8 +21,14 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
-/// Quiet time before a fading dock goes.
+/// Quiet time before the dock fades or hides.
 const IDLE: Duration = Duration::from_millis(1800);
+
+/// How see-through a faded dock is: dim enough to read past, plain enough to find.
+const FADED: f32 = 0.35;
+
+/// How long the dock takes to fade to see-through (and back).
+const FADE_FOR: Duration = Duration::from_millis(400);
 
 /// Space the sidebar-tabs layout keeps free at the top of the page area for
 /// the window buttons and dragging the window.
@@ -31,11 +37,18 @@ pub const TOP_INSET: f32 = 36.0;
 #[derive(Default)]
 pub(super) struct DockState {
     pub idle: bool,
+    /// It came back from see-through (Fade): it brightens in place instead
+    /// of sliding in from nothing.
+    pub from_faded: bool,
     pub hover: bool,
     /// Bumped each time the dock comes back, so it fades in again.
     pub serial: u64,
     pub last_activity: Option<Instant>,
     pub timer: bool,
+    /// Where the pointer was at the last mouse move. The window gets a move
+    /// with the pointer standing still when what's under it changes (the dock
+    /// fading out is such a change): only a real move wakes the dock.
+    pub pointer: Option<gpui::Point<gpui::Pixels>>,
     /// The dock scrolls along its length when the window is too small for it.
     pub scroll: gpui::ScrollHandle,
     /// Hide and show animate: whether the dock was hidden at the last frame,
@@ -79,15 +92,17 @@ fn just_toggled() -> bool {
 const HIDE_FOR: Duration = Duration::from_millis(220);
 
 impl Reader {
-    /// The pointer moved or a key was pressed: show a faded dock and restart
+    /// The pointer moved or a key was pressed: bring back a faded or hidden dock and restart
     /// the quiet timer. One timer at a time, so moving the mouse costs nothing.
     pub(crate) fn wake_dock(&mut self, cx: &mut Context<Self>) {
-        if !Style::get(cx).dock_fade {
+        let mode = Style::get(cx).dock_idle;
+        if mode == DockIdle::Stay {
             return;
         }
         self.dock.last_activity = Some(Instant::now());
         if self.dock.idle {
             self.dock.idle = false;
+            self.dock.from_faded = mode == DockIdle::Fade;
             self.dock.serial += 1;
             cx.notify();
         }
@@ -95,6 +110,15 @@ impl Reader {
             self.dock.timer = true;
             self.arm_dock_timer(IDLE, cx);
         }
+    }
+
+    /// The pointer moved over the page: wake the dock, unless it is where it
+    /// was (a move sent because the page under it changed, not the user).
+    pub(crate) fn pointer_moved(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        if self.dock.pointer.replace(at) == Some(at) {
+            return;
+        }
+        self.wake_dock(cx);
     }
 
     fn arm_dock_timer(&mut self, wait: Duration, cx: &mut Context<Self>) {
@@ -114,7 +138,7 @@ impl Reader {
                     || r.find.open
                     || r.page_edit.is_some()
                     || r.dragging;
-                if !busy && Style::get(cx).dock_fade {
+                if !busy && Style::get(cx).dock_idle != DockIdle::Stay {
                     r.dock.idle = true;
                     cx.notify();
                 }
@@ -429,7 +453,8 @@ impl Reader {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ToggleDock))),
         );
 
-        let faded = st.dock_fade && self.dock.idle;
+        let hidden_idle = st.dock_idle == DockIdle::Hide && self.dock.idle;
+        let faded = st.dock_idle == DockIdle::Fade && self.dock.idle;
         let from = match at {
             DockAt::Top => motion::From::Above(6.0),
             DockAt::Bottom => motion::From::Below(8.0),
@@ -457,8 +482,19 @@ impl Reader {
             .is_some_and(|t| t.elapsed() < HIDE_FOR * 2);
         let dock = if hiding {
             motion::exit(dock, id("dock-hide"), toward, HIDE_FOR)
-        } else if faded {
+        } else if hidden_idle {
             motion::exit(dock, id("dock-out"), from, motion::EXIT_BASE * 2)
+        } else if faded {
+            motion::opacity(dock, id("dock-dim"), st.animations, 1.0, FADED, FADE_FOR)
+        } else if self.dock.from_faded && !back {
+            motion::opacity(
+                dock,
+                id("dock-lit"),
+                st.animations,
+                FADED,
+                1.0,
+                motion::BASE,
+            )
         } else {
             motion::enter(
                 dock,
