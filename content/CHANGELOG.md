@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.3] - 2026-12-10
+
+The quick dock no longer flickers while you read, and it can now fade to see-through instead of hiding.
+
+### Fixed
+- **The dock no longer comes and goes on its own** with the pointer resting over the page. With the dock set to go away while reading, it started to leave every couple of seconds and came straight back, because the window reported a pointer movement each time the dock changed under a still pointer. Only a real movement (or a key) brings it back now.
+
+### Changed
+- **The dock while reading** (Settings › Appearance › Quick dock) is a choice of Stay, Fade or Hide, in place of the old switch. Fade turns the dock see-through and leaves it there to click; Hide takes it away, as the old switch did. A switch that was on becomes Hide.
+
 ## [1.30.2] - 2026-12-09
 
 Selecting text stays in the column you drag in, right-to-left and rotated text select where you point, the tab bar no longer flickers, and Settings shows a scroll bar.
