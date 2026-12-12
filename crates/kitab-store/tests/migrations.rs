@@ -43,6 +43,7 @@ const FROZEN: &[&str] = &[
     include_str!("schema/v4.sql"),
     include_str!("schema/v5.sql"),
     include_str!("schema/v6.sql"),
+    include_str!("schema/v7.sql"),
 ];
 
 /// The live migrations, read straight from the source tree.
@@ -53,6 +54,7 @@ const LIVE: &[&str] = &[
     include_str!("../src/migrations/0004_collections.sql"),
     include_str!("../src/migrations/0005_page_text_rowids.sql"),
     include_str!("../src/migrations/0006_collection_folders.sql"),
+    include_str!("../src/migrations/0007_reading_spread.sql"),
 ];
 
 /// One fixture builder per released schema version.
@@ -64,6 +66,7 @@ const FIXTURES: &[(u32, Builder)] = &[
     (4, build_v4),
     (5, build_v5),
     (6, build_v6),
+    (7, build_v7),
 ];
 
 fn normalise(s: &str) -> String {
@@ -161,6 +164,17 @@ fn build_v6(conn: &Connection) {
     .unwrap();
 }
 
+/// Schema 7: version 6's seed, read in two pages (GitHub #68).
+fn build_v7(conn: &Connection) {
+    build_v6(conn);
+    conn.execute_batch(FROZEN[6]).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 7;
+         UPDATE reading_state SET spread = 'two' WHERE document_id = 7;",
+    )
+    .unwrap();
+}
+
 /// What every fixture's seed data must look like after migrating.
 fn check_seed(store: &mut Store) {
     let id = DocumentId(7);
@@ -171,8 +185,17 @@ fn check_seed(store: &mut Store) {
     assert_eq!(doc.quick_hash, (-42i64) as u64);
     assert!(doc.favourite);
 
+    let state = store
+        .reading_state(id)
+        .unwrap()
+        .expect("seed reading state");
+    // Schema 7: the view mode, when the version kept one.
+    assert!(matches!(state.spread, None | Some(kitab_core::Spread::Two)));
     assert_eq!(
-        store.reading_state(id).unwrap(),
+        Some(ReadingState {
+            spread: None,
+            ..state
+        }),
         Some(ReadingState {
             locator: Locator::Fixed {
                 page: 3,
@@ -182,6 +205,7 @@ fn check_seed(store: &mut Store) {
             zoom: ZoomMode::Custom(1.5),
             rotation: 90,
             progress: 0.25,
+            spread: None,
         })
     );
 

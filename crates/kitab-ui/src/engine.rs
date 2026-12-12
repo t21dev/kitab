@@ -149,6 +149,18 @@ pub trait DocEngine: Send + Sync + 'static {
     fn page_chars(&self, doc: DocHandle, page: u32) -> Vec<TextChar>;
     /// A page's text in reading order, lines separated by newlines.
     fn page_text(&self, doc: DocHandle, page: u32) -> Option<String>;
+    /// How each of [`Self::page_chars`]' characters is set, one for one
+    /// (Copy as Markdown). Empty when unknown.
+    fn page_styles(&self, doc: DocHandle, page: u32) -> Vec<kitab_core::md_copy::CharStyle> {
+        let _ = (doc, page);
+        Vec::new()
+    }
+    /// The file's details beyond title and author, as (label, value), for
+    /// Document info.
+    fn details(&self, doc: DocHandle) -> Vec<(String, String)> {
+        let _ = doc;
+        Vec::new()
+    }
     /// Write `pages` (0-based) of the PDF at `src` to a new PDF at `out`.
     fn extract_pages(
         &self,

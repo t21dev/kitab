@@ -120,29 +120,61 @@ impl Reader {
     pub(super) fn follow(&mut self, target: &LinkTarget, cx: &mut Context<Self>) {
         match target {
             LinkTarget::Page { page, y } => {
-                let page = *page as usize;
                 let from = self.current_page();
-                self.jump(page, cx);
+                self.jump_to_spot(*page, *y, cx);
                 self.offer_back(from, cx);
-                if let Some(y) = y {
-                    let ppt = self.px_per_pt(page);
-                    let size = self.raw_page_size(page);
-                    let at = kitab_core::RectPt {
-                        x: 0.0,
-                        y: *y,
-                        w: 0.0,
-                        h: 0.0,
-                    };
-                    let view = rect_to_view(at, size, self.rotation, ppt);
-                    self.list.scroll_to(ListOffset {
-                        item_ix: page,
-                        offset_in_item: px((self.sheet_top_pad(page) + view.y - 12.0).max(0.0)),
-                    });
-                }
             }
             LinkTarget::Uri(uri) if safe_uri(uri) => cx.open_url(uri),
             LinkTarget::Uri(_) => {}
         }
+    }
+
+    /// Go to `page` (remembered for Alt+Left), with the spot `y` points
+    /// down it, when known, just under the top of the view: a link's or a
+    /// contents entry's heading, not only its page.
+    pub fn jump_to_spot(&mut self, page: u32, y: Option<f32>, cx: &mut Context<Self>) {
+        let page = page as usize;
+        self.jump(page, cx);
+        let Some(y) = y.filter(|_| self.md.is_none()) else {
+            return;
+        };
+        let page = page.min(self.page_count().saturating_sub(1));
+        let ppt = self.px_per_pt(page);
+        let size = self.raw_page_size(page);
+        let at = kitab_core::RectPt {
+            x: 0.0,
+            y,
+            w: 0.0,
+            h: 0.0,
+        };
+        let view = rect_to_view(at, size, self.rotation, ppt);
+        self.list.scroll_to(ListOffset {
+            item_ix: self.row_lead(page),
+            offset_in_item: px((self.sheet_top_pad(page) + view.y - 12.0).max(0.0)),
+        });
+    }
+
+    /// Where the contents list should say you are, finer than a page: the
+    /// page, and how far down it the top of the view is, in page points.
+    /// No spot while the page's top is in view (or the page is turned, or
+    /// in Markdown), when the page's first entry counts as reached.
+    pub fn contents_spot(&self) -> (u32, Option<f32>) {
+        let page = self.contents_position();
+        if self.md.is_some() || !self.rotation.is_multiple_of(360) {
+            return (page as u32, None);
+        }
+        let Some(b) = self.list.bounds_for_item(self.row_lead(page)) else {
+            return (page as u32, None);
+        };
+        let view = self.list.viewport_bounds();
+        let lo = view.top() + px(self.top_inset);
+        let sheet = b.top() + px(self.sheet_top_pad(page));
+        if sheet >= lo - px(1.0) {
+            return (page as u32, None);
+        }
+        // A heading just under the top edge, where a jump puts it, counts.
+        let down = f32::from(lo - sheet) + 24.0;
+        (page as u32, Some(down / self.px_per_pt(page).max(0.0001)))
     }
 
     /// Clickable areas for page `ix`'s links.
@@ -263,10 +295,24 @@ impl Reader {
                         })
                     })
                     // Right-click on a link within the document: where it
-                    // goes, in a card (#36). Other links get the page menu.
+                    // goes, in a card (#36). A link out of it gets the page
+                    // menu, which starts with its items (Copy link…).
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |r, e: &MouseDownEvent, window, cx| {
+                            if let LinkTarget::Uri(uri) = &link.target {
+                                let text = r
+                                    .layers
+                                    .chars
+                                    .get(&page)
+                                    .map(|c| kitab_core::notes::text_in(c, link.rect))
+                                    .unwrap_or_default();
+                                r.set_menu_target(super::MenuTarget::Link {
+                                    uri: uri.clone(),
+                                    text,
+                                });
+                                return;
+                            }
                             // Settings › Reading › Link previews (on unless
                             // turned off); off, the page menu as before.
                             if matches!(link.target, LinkTarget::Page { .. })

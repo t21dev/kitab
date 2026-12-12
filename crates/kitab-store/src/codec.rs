@@ -7,7 +7,7 @@
 //! Floats use Rust's shortest round-trip formatting, so `decode(encode(v)) == v`.
 //! SQLite stores NaN as NULL, so non-finite floats are replaced before writing.
 
-use kitab_core::{Format, Locator, ReadingState, ZoomMode};
+use kitab_core::{Format, Locator, ReadingState, Spread, ZoomMode};
 
 use crate::{Error, Result};
 
@@ -118,6 +118,24 @@ pub(crate) fn decode_locator(s: &str) -> Result<Locator> {
     }
 }
 
+pub(crate) fn spread_to_str(s: Spread) -> &'static str {
+    match s {
+        Spread::Single => "single",
+        Spread::Two => "two",
+        Spread::Book => "book",
+    }
+}
+
+/// A view mode a newer Kitab adds reads as unknown, not as a broken row.
+pub(crate) fn spread_from_str(s: &str) -> Option<Spread> {
+    match s {
+        "single" => Some(Spread::Single),
+        "two" => Some(Spread::Two),
+        "book" => Some(Spread::Book),
+        _ => None,
+    }
+}
+
 fn encode_zoom(z: ZoomMode) -> String {
     match zoom_to_columns(z) {
         (mode, Some(f)) => format!("{mode}={}", f as f32),
@@ -136,15 +154,21 @@ fn decode_zoom(s: &str) -> Result<ZoomMode> {
 }
 
 /// A whole reading state in one column (tab scroll snapshots):
-/// `v1;<locator>;<zoom>;<rotation>;<progress>`.
+/// `v1;<locator>;<zoom>;<rotation>;<progress>`, then `;<spread>` when the
+/// view mode is known (GitHub #68).
 pub(crate) fn encode_state(s: &ReadingState) -> String {
-    format!(
+    let mut out = format!(
         "v1;{};{};{};{}",
         encode_locator(&s.locator),
         encode_zoom(s.zoom),
         s.rotation,
         clamp_progress(s.progress)
-    )
+    );
+    if let Some(spread) = s.spread {
+        out.push(';');
+        out.push_str(spread_to_str(spread));
+    }
+    out
 }
 
 pub(crate) fn decode_state(s: &str) -> Result<ReadingState> {
@@ -157,6 +181,7 @@ pub(crate) fn decode_state(s: &str) -> Result<ReadingState> {
     let zoom = decode_zoom(parts.next().ok_or_else(bad)?)?;
     let rotation: u16 = parts.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
     let progress: f32 = parts.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
+    let spread = parts.next().and_then(spread_from_str);
     if parts.next().is_some() {
         return Err(bad());
     }
@@ -165,6 +190,7 @@ pub(crate) fn decode_state(s: &str) -> Result<ReadingState> {
         zoom,
         rotation,
         progress: clamp_progress(progress),
+        spread,
     })
 }
 
@@ -215,9 +241,27 @@ mod tests {
                 zoom,
                 rotation: 270,
                 progress: 0.333_333_34,
+                spread: None,
             };
             assert_eq!(decode_state(&encode_state(&s)).unwrap(), s);
         }
+        for spread in [Spread::Single, Spread::Two, Spread::Book] {
+            let s = ReadingState {
+                locator: Locator::Fixed {
+                    page: 3,
+                    x: 0.0,
+                    y: 5.0,
+                },
+                zoom: ZoomMode::FitPage,
+                rotation: 0,
+                progress: 0.5,
+                spread: Some(spread),
+            };
+            assert_eq!(decode_state(&encode_state(&s)).unwrap(), s);
+        }
+        // A snapshot from before the view mode was kept still reads.
+        let old = decode_state("v1;fixed:1:0:0;fit_page;0;0").unwrap();
+        assert_eq!(old.spread, None);
     }
 
     #[test]
@@ -231,7 +275,7 @@ mod tests {
             "v1;fixed:1:0:0;zoomy;0;0",
             "v1;fixed:1:0:0;custom;0;0",
             "v1;fixed:1:0:0;fit_page;99999;0",
-            "v1;fixed:1:0:0;fit_page;0;0;extra",
+            "v1;fixed:1:0:0;fit_page;0;0;two;extra",
         ] {
             assert!(decode_state(s).is_err(), "{s:?} should not decode");
         }
@@ -248,6 +292,7 @@ mod tests {
             zoom: ZoomMode::Custom(f32::NAN),
             rotation: 0,
             progress: f32::NAN,
+            spread: None,
         };
         let back = decode_state(&encode_state(&s)).unwrap();
         assert_eq!(

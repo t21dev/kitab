@@ -582,10 +582,9 @@ fn convert_outline(
         }
         *budget -= 1;
         let flag = flags.get(i);
-        let page = item
-            .dest
-            .map(|d| d.loc.page_number)
-            .filter(|&p| p < page_count);
+        let dest = item.dest.filter(|d| d.loc.page_number < page_count);
+        let page = dest.as_ref().map(|d| d.loc.page_number);
+        let y = dest.and_then(|d| dest_y(d.kind));
         let uri = match page {
             Some(_) => None,
             None => item.uri.filter(|u| !u.is_empty() && !u.starts_with('#')),
@@ -599,6 +598,7 @@ fn convert_outline(
         out.push(OutlineItem {
             title: item.title,
             page,
+            y,
             uri,
             open: flag.is_some_and(|f| f.open),
             children,
@@ -861,6 +861,132 @@ pub(crate) fn page_text(doc: &OpenDoc, page: u32) -> Result<PageText, String> {
         }
     }
     Ok(text)
+}
+
+/// How each character of [`page_text`] is set (its size and font kind), one
+/// for one with its characters (Copy as Markdown). Empty for a DjVu page,
+/// whose text has no fonts.
+pub(crate) fn page_styles(
+    doc: &OpenDoc,
+    page: u32,
+) -> Result<Vec<kitab_core::md_copy::CharStyle>, String> {
+    if let Some(crate::source::Source::Djvu(_)) = doc.source.as_deref() {
+        return Ok(Vec::new());
+    }
+    let page = doc
+        .pdf
+        .load_page(page_index(doc, page)?)
+        .map_err(|e| e.to_string())?;
+    let stext = page
+        .to_text_page(TextPageFlags::empty())
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    // Fonts repeat from character to character: their kind is read once.
+    let mut last: Option<(String, (bool, bool, bool))> = None;
+    for block in stext.blocks() {
+        for line in block.lines() {
+            for ch in line.chars() {
+                if ch.char().is_none() {
+                    continue;
+                }
+                let kind = match ch.font() {
+                    Some(font) => {
+                        let name = font.name().to_string();
+                        match &last {
+                            Some((n, k)) if *n == name => *k,
+                            _ => {
+                                let k = font_kind(&font, &name);
+                                last = Some((name, k));
+                                k
+                            }
+                        }
+                    }
+                    None => (false, false, false),
+                };
+                out.push(kitab_core::md_copy::CharStyle {
+                    size: ch.size(),
+                    bold: kind.0,
+                    italic: kind.1,
+                    mono: kind.2,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Bold, italic and monospaced, from the font's flags or, when a PDF's
+/// font doesn't set them, its name ("ABCDEF+Arial-BoldItalicMT").
+fn font_kind(font: &mupdf::Font, name: &str) -> (bool, bool, bool) {
+    let n = name.rsplit('+').next().unwrap_or(name).to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    (
+        font.is_bold() || has(&["bold", "black", "heavy", "semibold", "demi"]),
+        font.is_italic() || has(&["italic", "oblique"]),
+        font.is_monospaced() || has(&["mono", "courier", "consolas", "menlo", "code"]),
+    )
+}
+
+/// The file's own details beyond title and author, as (label, value), for
+/// Document info: subject, keywords, the app that made it and the one that
+/// wrote it, when it was made and changed, and the PDF version. Only the
+/// ones the file has.
+pub(crate) fn details(doc: &OpenDoc) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (label, name) in [
+        ("Subject", MetadataName::Subject),
+        ("Keywords", MetadataName::Keywords),
+        ("Made with", MetadataName::Creator),
+        ("Written by", MetadataName::Producer),
+        ("Created", MetadataName::CreationDate),
+        ("Changed", MetadataName::ModDate),
+        ("Format", MetadataName::Format),
+    ] {
+        let Some(value) = non_empty(doc.pdf.metadata(name)) else {
+            continue;
+        };
+        let value = match label {
+            "Created" | "Changed" => pdf_date(&value).unwrap_or(value),
+            // "PDF 1.7"; other formats' names are in Document info already.
+            "Format" if value.starts_with("PDF") => value,
+            "Format" => continue,
+            _ => value,
+        };
+        let label = if label == "Format" { "Version" } else { label };
+        out.push((label.to_string(), value));
+    }
+    out
+}
+
+/// A PDF date ("D:20240315093000+01'00'") as "2024-03-15 09:30".
+fn pdf_date(s: &str) -> Option<String> {
+    let d: String = s
+        .trim()
+        .trim_start_matches("D:")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if d.len() < 8 {
+        return None;
+    }
+    let mut out = format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8]);
+    if d.len() >= 12 {
+        out.push_str(&format!(" {}:{}", &d[8..10], &d[10..12]));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod date_tests {
+    #[test]
+    fn pdf_dates_read_plainly() {
+        assert_eq!(
+            super::pdf_date("D:20240315093000+01'00'").as_deref(),
+            Some("2024-03-15 09:30")
+        );
+        assert_eq!(super::pdf_date("D:20240315").as_deref(), Some("2024-03-15"));
+        assert_eq!(super::pdf_date("yesterday"), None);
+    }
 }
 
 /// The share of pixels (0.0..=1.0) that are not paper white. A rendered page

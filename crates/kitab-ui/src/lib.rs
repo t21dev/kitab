@@ -7,6 +7,7 @@
 pub mod actions;
 pub mod autoscroll;
 pub mod cache;
+pub mod cite;
 mod doc_icon_previews;
 pub mod edit_buffer;
 pub mod engine;

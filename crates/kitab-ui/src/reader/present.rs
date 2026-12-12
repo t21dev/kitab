@@ -32,6 +32,9 @@ pub(super) struct Present {
     /// up while the next page renders (holding PgDn skims without flashing
     /// white, GitHub #20).
     pub last: Option<Vec<Shown>>,
+    /// The screen's size (logical px): a book is laid out to it while
+    /// presenting, not to the reading area (GitHub #70).
+    pub area: Option<(f32, f32)>,
 }
 
 /// A page picture shown and its size on screen, in logical pixels.
@@ -40,9 +43,6 @@ type Shown = (Arc<RenderImage>, (f32, f32));
 /// A page's picture on screen (none yet: not even a small one is drawn) and
 /// its size there, in logical pixels.
 type Sheet = (Option<Arc<RenderImage>>, (f32, f32));
-
-/// The gap between two pages side by side, in logical pixels.
-const SPINE_GAP: f32 = 12.0;
 
 /// Pages of sizes `sizes` (points) side by side in `area` (logical px),
 /// `gap` apart, all the same height: the height they share.
@@ -109,15 +109,19 @@ impl Reader {
             typed: String::new(),
             moved: std::time::Instant::now(),
             last: None,
+            area: None,
         });
+        self.book_now();
         cx.emit(ReaderEvent::Presenting(true));
         cx.notify();
     }
 
     pub fn stop_presenting(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.present.take() {
-            // Reading goes on from the page that was showing.
+            // Reading goes on from the page that was showing; a book goes
+            // back to the reading area's layout at once.
             self.go_to_page(p.page, cx);
+            self.book_now();
             cx.emit(ReaderEvent::Presenting(false));
             cx.notify();
         }
@@ -183,7 +187,12 @@ impl Reader {
                 (s.w, s.h)
             })
             .collect();
-        let gap = if pages.len() > 1 { SPINE_GAP } else { 0.0 };
+        // Settings › Reading's gap between pages side by side (GitHub #67).
+        let gap = if pages.len() > 1 {
+            self.spread_gap
+        } else {
+            0.0
+        };
         let h = row_height(&sizes, area, gap);
         pages
             .into_iter()
@@ -273,6 +282,12 @@ impl Reader {
         let page = self.present.as_ref().map_or(0, |p| p.page);
         let vp = window.viewport_size();
         let area = (f32::from(vp.width), f32::from(vp.height));
+        if let Some(p) = self.present.as_mut() {
+            p.area = Some(area);
+        }
+        if self.is_book() {
+            self.check_book_layout(cx);
+        }
         let rtl = self.right_to_left(cx);
         let row = self.present_row_images(page, area, rtl, window, cx);
         // The rows either side, ready before they're asked for: going back
@@ -385,7 +400,7 @@ impl Reader {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPINE_GAP))
+                    .gap(px(self.spread_gap))
                     .children(sheets.into_iter().map(|(image, (w, h))| {
                         div()
                             .w(px(w))

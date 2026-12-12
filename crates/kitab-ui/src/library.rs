@@ -62,6 +62,8 @@ pub enum ShelfKind {
     Favourites,
     InProgress,
     Finished,
+    /// One card per comic series, opening where you are in it (GitHub #60).
+    Series,
     Collection(i64),
 }
 
@@ -119,11 +121,11 @@ impl ShelfSort {
 }
 
 impl ShelfKind {
-    /// Its key in settings.json's `shelf_sort`; `None` for Recent, which
-    /// has no sort.
+    /// Its key in settings.json's `shelf_sort`; `None` for Recent and
+    /// Series, which have no sort.
     pub fn sort_key(self) -> Option<String> {
         Some(match self {
-            Self::Recent => return None,
+            Self::Recent | Self::Series => return None,
             Self::All => "all".into(),
             Self::Favourites => "favourites".into(),
             Self::InProgress => "in-progress".into(),

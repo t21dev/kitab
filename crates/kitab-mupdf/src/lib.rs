@@ -666,6 +666,20 @@ impl Engine {
         })
     }
 
+    /// How each of [`Self::page_chars`]' characters is set (Copy as Markdown).
+    pub fn page_styles(
+        &self,
+        doc: DocId,
+        page: u32,
+    ) -> Result<Vec<kitab_core::md_copy::CharStyle>, String> {
+        self.with_doc(doc, move |d| doc::page_styles(d, page))
+    }
+
+    /// The file's details beyond title and author (Document info).
+    pub fn details(&self, doc: DocId) -> Result<Vec<(String, String)>, String> {
+        self.with_doc(doc, |d| Ok(doc::details(d)))
+    }
+
     /// Every hit of `query` on one page, in reading order.
     pub fn find_page(
         &self,

@@ -39,6 +39,7 @@ fn state(page: u32, zoom: ZoomMode) -> ReadingState {
         zoom,
         rotation: 0,
         progress: 0.5,
+        spread: None,
     }
 }
 
@@ -245,10 +246,34 @@ fn reading_state_round_trips_every_zoom_mode() {
             zoom,
             rotation: [0, 90, 180, 270][i % 4],
             progress: 0.1 + 0.2,
+            spread: None,
         };
         store.save_reading_state(id, &s).unwrap();
         assert_eq!(store.reading_state(id).unwrap(), Some(s), "{zoom:?}");
     }
+}
+
+#[test]
+fn the_view_mode_is_kept_and_not_wiped_by_a_save_without_one() {
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store
+        .upsert_document(&fake_ident(1), Path::new("/a.pdf"), &pdf_meta("A"))
+        .unwrap();
+    let mut s = state(4, ZoomMode::FitPage);
+    s.spread = Some(kitab_core::Spread::Book);
+    store.save_reading_state(id, &s).unwrap();
+    assert_eq!(store.reading_state(id).unwrap(), Some(s));
+    // A place saved without a view mode leaves the one kept before.
+    let plain = state(5, ZoomMode::FitPage);
+    store.save_reading_state(id, &plain).unwrap();
+    let back = store.reading_state(id).unwrap().unwrap();
+    assert_eq!(back.spread, Some(kitab_core::Spread::Book));
+    s.spread = Some(kitab_core::Spread::Single);
+    store.save_reading_state(id, &s).unwrap();
+    assert_eq!(
+        store.reading_state(id).unwrap().unwrap().spread,
+        Some(kitab_core::Spread::Single)
+    );
 }
 
 #[test]
@@ -266,6 +291,7 @@ fn hostile_reading_state_values_are_sanitised() {
         zoom: ZoomMode::Custom(-3.0),
         rotation: 0,
         progress: 7.0,
+        spread: None,
     };
     store.save_reading_state(id, &s).unwrap();
     let back = store.reading_state(id).unwrap().unwrap();
@@ -586,6 +612,7 @@ fn clearing_history_keeps_marks_and_bookmarks() {
                 zoom: kitab_core::ZoomMode::FitWidth,
                 rotation: 0,
                 progress: 0.5,
+                spread: None,
             },
         )
         .unwrap();

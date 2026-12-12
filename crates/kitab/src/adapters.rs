@@ -174,6 +174,18 @@ impl DocEngine for MupdfEngine {
             .unwrap_or_default()
     }
 
+    fn page_styles(&self, doc: DocHandle, page: u32) -> Vec<kitab_core::md_copy::CharStyle> {
+        self.id(doc)
+            .and_then(|id| self.engine.page_styles(id, page).ok())
+            .unwrap_or_default()
+    }
+
+    fn details(&self, doc: DocHandle) -> Vec<(String, String)> {
+        self.id(doc)
+            .and_then(|id| self.engine.details(id).ok())
+            .unwrap_or_default()
+    }
+
     fn page_text(&self, doc: DocHandle, page: u32) -> Option<String> {
         self.id(doc)
             .and_then(|id| self.engine.page_plain_text(id, page).ok())
@@ -951,6 +963,8 @@ impl Library for StoreLibrary {
         use kitab_ui::ShelfKind as K;
         let shelf = match kind {
             K::Recent => return self.recent(kitab_store::MAX_SHELF),
+            // Grouped in the UI from All (`shell/series.rs`).
+            K::Series => return Vec::new(),
             K::All => Shelf::All,
             K::Favourites => Shelf::Favourites,
             K::InProgress => Shelf::InProgress,
@@ -1593,6 +1607,7 @@ mod tests {
             zoom: kitab_core::ZoomMode::FitWidth,
             rotation: 0,
             progress: 0.1,
+            spread: None,
         };
         lib.save_state(&path, state);
         lib.end_session();

@@ -500,11 +500,88 @@ impl Reader {
     /// Ctrl+C: copy the selection. Pages the drag skipped over are read off
     /// the UI thread first. Not allowed when the document forbids copying.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection_as(None, cx);
+    }
+
+    /// Copy with source: the selection, then "— Title, p. 4" (the pages as
+    /// shown, labels where the document has them).
+    pub fn copy_selection_cited(&mut self, cx: &mut Context<Self>) {
+        let title = self.doc_title().unwrap_or_else(|| self.title().to_string());
+        let pages = match (self.md.is_some(), self.select.range()) {
+            (false, Some(((p0, _), (p1, _)))) => {
+                let st = Style::get(cx);
+                Some((
+                    self.page_label(p0 as usize, st),
+                    self.page_label(p1 as usize, st),
+                ))
+            }
+            _ => None,
+        };
+        let source = crate::cite::source_line(
+            &title,
+            pages.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
+        );
+        self.copy_selection_as(Some(source), cx);
+    }
+
+    /// Copy as Markdown: the selection with its headings, lists, and bold,
+    /// italic and code words, read from the fonts (`kitab_core::md_copy`).
+    /// Not in Markdown documents, whose menu leaves it out.
+    pub fn copy_selection_markdown(&mut self, cx: &mut Context<Self>) {
+        if !self.may_copy() || self.md.is_some() {
+            return;
+        }
+        let (Some(((p0, i0), (p1, i1))), Some(doc)) = (self.select.range(), self.doc) else {
+            return;
+        };
+        let cap = if self.select.is_all() {
+            MAX_COPY_ALL_PAGES
+        } else {
+            MAX_COPY_PAGES
+        };
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let text = cx
+                .background_spawn(async move {
+                    let mut parts: Vec<String> = Vec::new();
+                    for page in p0..=p1.min(p0 + cap) {
+                        let chars = engine.page_chars(doc, page);
+                        let styles = engine.page_styles(doc, page);
+                        let b = if page == p1 { i1 } else { chars.len() }.min(chars.len());
+                        let a = if page == p0 { i0 } else { 0 }.min(b);
+                        let body = kitab_core::md_copy::body_size(&styles);
+                        let styles = if styles.len() == chars.len() {
+                            &styles[a..b]
+                        } else {
+                            &[]
+                        };
+                        let md = kitab_core::md_copy::to_markdown(&chars[a..b], styles, body);
+                        if !md.trim().is_empty() {
+                            parts.push(md);
+                        }
+                    }
+                    parts.join("\n\n")
+                })
+                .await;
+            if !text.is_empty() {
+                let _ =
+                    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+            }
+        })
+        .detach();
+    }
+
+    /// Copy the selection, with `source` under it when given.
+    fn copy_selection_as(&mut self, source: Option<String>, cx: &mut Context<Self>) {
         if !self.may_copy() {
             return;
         }
+        let finish = move |text: String| match &source {
+            Some(s) => crate::cite::with_source(&text, s),
+            None => text,
+        };
         if let Some(text) = self.selected_text_cached() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(finish(text)));
             return;
         }
         if self.md.is_some() {
@@ -536,6 +613,7 @@ impl Reader {
                 })
                 .await;
             if !text.is_empty() {
+                let text = finish(text);
                 let _ =
                     cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
             }

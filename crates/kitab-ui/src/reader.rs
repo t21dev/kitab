@@ -64,6 +64,10 @@ pub(crate) struct ColDrag {
 mod diagram_view;
 mod mermaid;
 pub(crate) use diagram_view::MenuTarget;
+/// Whether a click on this link opens it (http, https, mailto).
+pub(crate) fn opens_uri(uri: &str) -> bool {
+    layer::safe_uri(uri)
+}
 pub(crate) use mermaid::draw as draw_mermaid;
 pub(crate) use mermaid::{Colours, export_theme, png as diagram_png, svg_text as diagram_svg};
 
@@ -80,6 +84,7 @@ mod scrollbar;
 mod select;
 mod signatures;
 mod speech;
+mod spreads;
 pub mod tools;
 pub(crate) use signatures::check_words;
 pub(crate) use speech::{load_voices, preview as preview_voice, voices};
@@ -115,9 +120,12 @@ use std::time::Duration;
 const PX_PER_PT_AT_100: f32 = 96.0 / 72.0;
 /// Gap between page sheets and around them (DESIGN.md: 22 px).
 const GAP: f32 = crate::layout::PAGE_GAP;
-/// Between the two pages of a spread (Two pages, Book view): none, so they
-/// meet at the spine like an open book (GitHub #26).
-const SPREAD_GAP: f32 = 0.0;
+
+/// Each page's row lead, and which pages are two-page spreads (`spreads.rs`).
+type Rows = (Rc<[u32]>, Rc<[bool]>);
+/// What [`Rows`] were worked out for: view mode, rotation, page count and
+/// the page sizes' address.
+type RowsKey = (Spread, u16, usize, usize);
 const ZOOM_STEPS: &[f32] = &[
     0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.4,
 ];
@@ -202,6 +210,9 @@ pub enum ReaderEvent {
     /// Asked to go on with the end of the document in view: the workspace
     /// offers the next book in the folder (GitHub #9).
     PastEnd,
+    /// The wheel pushed on firmly with the end in view: the next chapter of
+    /// a comic series opens (GitHub #60), and nothing else does.
+    PushedPastEnd,
 }
 
 /// What "Save page as…" writes.
@@ -226,16 +237,7 @@ impl PageExport {
 pub const EXPORT_DPI: f32 = 150.0;
 
 /// How many pages across (View › Single page / Two pages / Book view).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Spread {
-    #[default]
-    Single,
-    /// Pages side by side in pairs: 1-2, 3-4…
-    Two,
-    /// The first page (the cover) alone, then pairs: 2-3, 4-5…, as a
-    /// printed book opens.
-    Book,
-}
+pub use kitab_core::Spread;
 
 /// Jumps remembered for Alt+Left / Alt+Right.
 const HISTORY_MAX: usize = 100;
@@ -380,6 +382,17 @@ pub struct Reader {
     /// chosen in Settings › Reading › Comics. The margins round the pages
     /// stay `GAP`.
     page_gap: f32,
+    /// Between the two pages of a spread (Two pages, Book view, and
+    /// presenting): Settings › Reading, none by default, so they meet at
+    /// the spine like an open book (GitHub #26, #67).
+    spread_gap: f32,
+    /// How far the wheel has pushed on down with the end in view, and when
+    /// it last did: a pause starts the push over (`PushedPastEnd`).
+    end_push: (f32, Option<std::time::Instant>),
+    /// Each page's row lead in Two pages and Book view, worked out from the
+    /// page sizes (a wide spread stands alone, `spreads.rs`), and what it
+    /// was worked out for: view mode, rotation, page count and sizes.
+    row_leads: std::cell::RefCell<Option<(RowsKey, Rows)>>,
     /// A Markdown document: its blocks are the list's items instead of pages.
     md: Option<markdown::MdState>,
     /// A text file showing as a book is to open in the editor instead, this
@@ -395,10 +408,15 @@ pub struct Reader {
     /// the last notch and its way (Settings › Reading › Speed up on long
     /// scrolls).
     wheel_run: Option<(std::time::Instant, std::time::Instant, bool)>,
-    /// Where the last turn of the wheel over the page track sent it, and
-    /// when: the next turn goes on from there, not from the page still on
-    /// its way into view.
+    /// Where the last turn of the wheel over the page track (or over the
+    /// pages, when the wheel turns whole pages) sent it, and when: the next
+    /// turn goes on from there, not from the page still on its way into view.
     track_wheel_to: Option<(usize, std::time::Instant)>,
+    /// Where a plain click on the pages went down, when Settings › Reading
+    /// › Click the page edges applies, and whether it came through to the
+    /// page area (a field or button on the way would have kept it): let go
+    /// there, it turns the page (GitHub #72).
+    zone_click: Option<(Point<Pixels>, bool)>,
     /// A book's layout (EPUB, MOBI, FB2, TXT); `None` for files with pages.
     book: Option<book::BookState>,
     /// Drawing and markup on the pages.
@@ -678,6 +696,9 @@ impl Reader {
             dock: dock::DockState::default(),
             top_inset: 0.0,
             page_gap: GAP,
+            spread_gap: 0.0,
+            end_push: (0.0, None),
+            row_leads: std::cell::RefCell::new(None),
             md: None,
             as_text: None,
             text_zoom_acc: 0.0,
@@ -685,6 +706,7 @@ impl Reader {
             dock_zoom_acc: 0.0,
             wheel_run: None,
             track_wheel_to: None,
+            zone_click: None,
             book: None,
             markup: markup::MarkupState::default(),
             form: form::FormState::default(),
@@ -771,7 +793,14 @@ impl Reader {
     /// The end of the document is in view: scrolled as far as it goes,
     /// nothing still gliding. Going on from here means the next book.
     pub(crate) fn at_end(&self) -> bool {
-        if self.status != Status::Open || self.page_count() == 0 || self.glide.is_some() {
+        self.glide.is_none() && self.at_bottom()
+    }
+
+    /// Scrolled as far down as it goes, gliding or not: each wheel notch
+    /// starts a glide, even with nowhere to go, so a push on the wheel at
+    /// the end is never without one.
+    fn at_bottom(&self) -> bool {
+        if self.status != Status::Open || self.page_count() == 0 {
             return false;
         }
         let max = self.list.max_offset_for_scrollbar().height;
@@ -1203,6 +1232,13 @@ impl Reader {
     ) {
         match result {
             Ok((doc, info)) => {
+                // Pages across as last read here, or as Settings › Reading
+                // says for a document new to Kitab (GitHub #68). Taken
+                // before a book takes its saved place.
+                self.spread = self
+                    .restore
+                    .and_then(|s| s.spread)
+                    .unwrap_or_else(|| Style::get(cx).open_spread.spread());
                 // Books keep their saved place as a fraction (see book.rs).
                 self.start_book(&info);
                 if let Some(state) = self.restore {
@@ -1275,6 +1311,8 @@ impl Reader {
             } else {
                 1.0
             },
+            // Markdown has no pages to set side by side.
+            spread: self.md.is_none().then_some(self.spread),
         })
     }
 
@@ -1391,27 +1429,89 @@ impl Reader {
         if !self.spread_on() {
             return ix;
         }
-        match self.spread {
-            Spread::Two => ix - ix % 2,
-            Spread::Book if ix == 0 => 0,
-            Spread::Book => ix - (ix - 1) % 2,
-            Spread::Single => ix,
-        }
+        self.leads().get(ix).map_or(ix, |&lead| lead as usize)
     }
 
     /// The page beside row lead `lead`, if it has one.
     fn row_partner(&self, lead: usize) -> Option<usize> {
-        if !self.spread_on() || (self.spread == Spread::Book && lead == 0) {
+        if !self.spread_on() {
             return None;
         }
         let next = lead + 1;
-        (next < self.page_count()).then_some(next)
+        (self.leads().get(next).copied() == Some(lead as u32)).then_some(next)
+    }
+
+    /// Each page's row lead for the view mode and pages now (`spreads.rs`),
+    /// worked out again only when they change.
+    fn leads(&self) -> Rc<[u32]> {
+        self.rows().0
+    }
+
+    /// Page `ix` is a two-page spread standing alone in its row: it's given
+    /// the row's whole width, as wide as two pages beside each other.
+    fn wide_alone(&self, ix: usize) -> bool {
+        self.spread_on() && self.rows().1.get(ix).copied().unwrap_or(false)
+    }
+
+    fn rows(&self) -> Rows {
+        let sizes = self.info.as_ref().map(|i| &i.page_sizes);
+        let key = (
+            self.spread,
+            self.rotation,
+            self.page_count(),
+            sizes.map_or(0, |s| s.as_ptr() as usize),
+        );
+        if let Some((k, rows)) = self.row_leads.borrow().as_ref()
+            && *k == key
+        {
+            return rows.clone();
+        }
+        let aspects: Vec<f32> = (0..self.page_count())
+            .map(|ix| {
+                let s = self.page_size(ix);
+                s.w / s.h.max(1.0)
+            })
+            .collect();
+        let wide = spreads::wide(&aspects);
+        let leads: Rc<[u32]> = spreads::leads(&wide, self.spread).into();
+        let rows: Rows = (leads, wide.into());
+        *self.row_leads.borrow_mut() = Some((key, rows.clone()));
+        rows
+    }
+
+    /// The wheel pushes on by `by` px with the end in view: whether the
+    /// push is now firm enough to go on (four notches of three lines, or as
+    /// far on a touchpad). A pause starts it over. A push starts only with the pages
+    /// at rest (`at_rest`), so a flick that reaches the end doesn't go on.
+    fn push_past_end(&mut self, by: f32, at_rest: bool) -> bool {
+        const FIRM: f32 = 480.0;
+        const PAUSE: Duration = Duration::from_millis(400);
+        let now = std::time::Instant::now();
+        let (mut sum, last) = self.end_push;
+        if last.is_none_or(|t| now.duration_since(t) > PAUSE) {
+            if !at_rest {
+                self.end_push = (0.0, None);
+                return false;
+            }
+            sum = 0.0;
+        }
+        sum += by;
+        if sum >= FIRM {
+            self.end_push = (0.0, None);
+            return true;
+        }
+        self.end_push = (sum, Some(now));
+        false
     }
 
     /// Which side of its spread page `ix` is on: `Some(true)` on the left,
     /// `Some(false)` on the right, `None` when it stands alone.
     fn spread_side(&self, ix: usize) -> Option<bool> {
         if self.md.is_some() {
+            return None;
+        }
+        // Set apart (Settings › Reading): each page a sheet of its own.
+        if self.spread_gap > 0.5 {
             return None;
         }
         let lead = self.row_lead(ix);
@@ -1444,17 +1544,18 @@ impl Reader {
         let x = match self.row_partner(lead) {
             None => item.origin.x + (item.size.width - px(w)) / 2.0,
             Some(partner) => {
-                // Two sheets centred together, SPREAD_GAP apart; the lead on
+                // Two sheets centred together, `spread_gap` apart; the lead on
                 // the left (on the right when pages run right to left).
                 let width = |p: usize| self.page_size(p).w * self.px_per_pt(p);
                 let (lw, pw) = (width(lead), width(partner));
-                let left = item.origin.x + (item.size.width - px(lw + SPREAD_GAP + pw)) / 2.0;
+                let gap = self.spread_gap;
+                let left = item.origin.x + (item.size.width - px(lw + gap + pw)) / 2.0;
                 let first_is_left = !self.spread_rtl;
                 let on_left = (ix == lead) == first_is_left;
                 if on_left {
                     left
                 } else {
-                    left + px(if first_is_left { lw } else { pw } + SPREAD_GAP)
+                    left + px(if first_is_left { lw } else { pw } + gap)
                 }
             }
         };
@@ -1468,7 +1569,7 @@ impl Reader {
         let w = |p: usize| self.page_size(p).w * self.px_per_pt(p);
         match self.row_partner(lead) {
             None => w(lead),
-            Some(p) => w(lead) + SPREAD_GAP + w(p),
+            Some(p) => w(lead) + self.spread_gap + w(p),
         }
     }
 
@@ -1562,10 +1663,15 @@ impl Reader {
             if vw > 0.0 { vw } else { 1000.0 },
             if vh > 0.0 { vh } else { 800.0 },
         );
-        // Side by side, each page gets half the width.
-        let across = if self.spread_on() { 2.0 } else { 1.0 };
+        // Side by side, each page gets half the width; a two-page spread
+        // standing alone gets the whole of it.
+        let across = if self.spread_on() && !self.wide_alone(ix) {
+            2.0
+        } else {
+            1.0
+        };
         let fit_w =
-            ((vw - 2.0 * GAP - (across - 1.0) * SPREAD_GAP) / across).max(80.0) / s.w.max(1.0);
+            ((vw - 2.0 * GAP - (across - 1.0) * self.spread_gap) / across).max(80.0) / s.w.max(1.0);
         let fit_h = ((vh - 2.0 * GAP).max(80.0)) / s.h.max(1.0);
         match self.zoom {
             ZoomMode::FitWidth => fit_w,
@@ -1895,6 +2001,83 @@ impl Reader {
 
     /// Right or left arrow: next or previous page, the other way round in a
     /// book whose pages advance right to left (MANIFEST 04).
+    /// Settings › Reading › Mouse wheel turns whole pages (GitHub #72): a
+    /// notch first shows the rest of a page taller than the window, then
+    /// the next page (or pair) from its top; back, the same the other way.
+    /// Past the last page the wheel's push on to the next chapter decides.
+    fn wheel_turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let view = self.list.viewport_bounds();
+        let (lo, hi) = (view.top() + px(self.top_inset), view.bottom());
+        let screen = (hi - lo) * 0.9;
+        // Notches close together go on from where the last one sent the
+        // pages: the list hasn't been laid out there yet.
+        let recent = self
+            .track_wheel_to
+            .filter(|(_, at)| at.elapsed() < Duration::from_millis(400))
+            .map(|(p, _)| p);
+        let lead = self.row_lead(recent.unwrap_or_else(|| self.current_page()));
+        if recent.is_none()
+            && let Some(b) = self.list.bounds_for_item(lead)
+        {
+            if forward && b.bottom() > hi + px(1.0) {
+                self.glide_by(f32::from((b.bottom() - hi).min(screen)), cx);
+                return;
+            }
+            if !forward && b.top() < lo - px(1.0) {
+                self.glide_by(-f32::from((lo - b.top()).min(screen)), cx);
+                return;
+            }
+        }
+        let last = self.page_count().saturating_sub(1);
+        let to = if forward {
+            let end = self.row_partner(lead).unwrap_or(lead);
+            if end >= last {
+                return;
+            }
+            end + 1
+        } else if lead == 0 {
+            return;
+        } else {
+            self.row_lead(lead - 1)
+        };
+        self.track_wheel_to = Some((to, std::time::Instant::now()));
+        self.go_to_page(to, cx);
+    }
+
+    /// Settings › Reading › Click the page edges (GitHub #72) applies to
+    /// this document.
+    fn zones_on(&self, cx: &gpui::App) -> bool {
+        match Style::get(cx).page_zones {
+            crate::settings::PageZones::Off => false,
+            crate::settings::PageZones::Comics => self.info.as_ref().is_some_and(|i| {
+                matches!(
+                    i.format,
+                    kitab_core::Format::Cbz | kitab_core::Format::Cbr | kitab_core::Format::Cb7
+                )
+            }),
+            crate::settings::PageZones::All => self.md.is_none(),
+        }
+    }
+
+    /// A plain click on the pages, with the page edges on: the left or
+    /// right third turns the page as the arrow keys do (so right to left
+    /// in manga), the middle shows or hides everything around the page.
+    fn zone_turn(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.list.viewport_bounds();
+        let w = f32::from(view.size.width);
+        if w <= 0.0 {
+            return;
+        }
+        let f = f32::from(at.x - view.origin.x) / w;
+        if f < 1.0 / 3.0 {
+            self.page_arrow(false, cx);
+        } else if f > 2.0 / 3.0 {
+            self.page_arrow(true, cx);
+        } else {
+            window.dispatch_action(Box::new(ToggleMinimal), cx);
+        }
+    }
+
     fn page_arrow(&mut self, right: bool, cx: &mut Context<Self>) {
         // A page wider than the window moves sideways first, as in other
         // readers; at its edge the arrow turns the page as usual.
@@ -2005,6 +2188,8 @@ impl Reader {
             // A book is laid out again at its new page width, at once.
             self.book_now();
             self.relayout(cx);
+            // Kept with the document, to open this way again (GitHub #68).
+            self.schedule_save(cx);
         }
     }
 
@@ -2890,7 +3075,7 @@ impl Reader {
             .w_full()
             .flex()
             .justify_center()
-            .gap(px(SPREAD_GAP))
+            .gap(px(self.spread_gap))
             .pt(px(self.sheet_top_pad(ix)))
             .pb(px(self.page_gap / 2.0))
             // Zoomed wider than the window: moved sideways (sheet_bounds
@@ -2913,7 +3098,7 @@ impl Reader {
                         .flex()
                         .flex_none()
                         .items_start()
-                        .gap(px(SPREAD_GAP))
+                        .gap(px(self.spread_gap))
                         .when(!self.seamless(), |d| {
                             d.rounded(px(st.page_corners.radius() * zoom))
                         })
@@ -3341,9 +3526,16 @@ impl Reader {
         }
         let inset = st.top_inset();
         let gap = self.wanted_page_gap(&st);
-        if (inset - self.top_inset).abs() > 0.5 || (gap - self.page_gap).abs() > 0.1 {
+        let spread_gap = f32::from(st.spread_gap.min(crate::settings::COMIC_GAP_MAX));
+        let respread = (spread_gap - self.spread_gap).abs() > 0.1;
+        if (inset - self.top_inset).abs() > 0.5 || (gap - self.page_gap).abs() > 0.1 || respread {
             self.top_inset = inset;
             self.page_gap = gap;
+            self.spread_gap = spread_gap;
+            if respread && self.spread_on() {
+                // A book's pages are laid out again at their new width.
+                self.book_now();
+            }
             if self.status == Status::Open {
                 self.relayout(cx);
             }
@@ -3727,7 +3919,13 @@ impl Reader {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|r, _, _, cx| {
+                cx.listener(|r, e: &gpui::MouseUpEvent, window, cx| {
+                    if let Some((at, true)) = r.zone_click.take() {
+                        let moved = (e.position.x - at.x).abs() + (e.position.y - at.y).abs();
+                        if moved < px(6.0) && !r.has_selection() {
+                            r.zone_turn(at, window, cx);
+                        }
+                    }
                     r.dragging = false;
                     if r.hand_drag.take().is_some() {
                         cx.notify();
@@ -3825,6 +4023,20 @@ impl Reader {
                     // bar) before text selection, links or fields see it.
                     .capture_any_mouse_down(cx.listener(|r, e: &MouseDownEvent, _, cx| {
                         let on_bar = r.bar.get().is_some_and(|b| b.contains(&e.position));
+                        // A plain click anywhere on the pages (beside them
+                        // too) may turn the page once let go without a drag
+                        // (Settings › Reading › Click the page edges, #72).
+                        r.zone_click = (e.button == MouseButton::Left
+                            && e.click_count == 1
+                            && !e.modifiers.modified()
+                            && !on_bar
+                            && !r.placing
+                            && !(r.markup.open && r.markup.tool.is_some())
+                            && r.hover_link.is_none()
+                            && !r.has_selection()
+                            && r.list.viewport_bounds().contains(&e.position)
+                            && r.zones_on(cx))
+                        .then_some((e.position, false));
                         if e.button == MouseButton::Left
                             && r.hand_on()
                             && !on_bar
@@ -3838,6 +4050,15 @@ impl Reader {
                             cx.notify();
                         }
                     }))
+                    // The click came through: nothing on the page kept it.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|r, _: &MouseDownEvent, _, _| {
+                            if let Some((_, through)) = r.zone_click.as_mut() {
+                                *through = true;
+                            }
+                        }),
+                    )
                     .child(body)
                     .children(if code { None } else { self.scroll_bar(&st, cx) })
                     .children(status.map(|s| div().absolute().inset_0().child(s)))
@@ -3911,6 +4132,17 @@ impl Reader {
                                 return;
                             }
                         }
+                        // Pushing on down with the end in view, a few notches
+                        // after the pages stopped, opens the next chapter of
+                        // a comic series (GitHub #60).
+                        let dy = f32::from(e.delta.pixel_delta(px(40.0)).y);
+                        if dy < 0.0
+                            && r.present.is_none()
+                            && r.at_bottom()
+                            && r.push_past_end(-dy, r.at_end())
+                        {
+                            cx.emit(ReaderEvent::PushedPastEnd);
+                        }
                         // A mouse wheel turns in notches: glide to where it
                         // scrolls instead of jumping there. A touchpad sends
                         // its own fine steps, which go to the list as they are.
@@ -3922,6 +4154,12 @@ impl Reader {
                             || r.present.is_some()
                             || !r.list.viewport_bounds().contains(&e.position)
                         {
+                            return;
+                        }
+                        // Settings › Reading › Mouse wheel turns whole pages.
+                        if Style::get(cx).wheel_turns_pages && r.md.is_none() {
+                            r.wheel_turn(lines.y < 0.0, cx);
+                            cx.stop_propagation();
                             return;
                         }
                         // At once when smooth scrolling is off.

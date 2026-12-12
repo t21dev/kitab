@@ -36,7 +36,9 @@ mod library_ui;
 mod lookup_card;
 mod menu_bar;
 mod next_book;
+mod series;
 pub(crate) use menu_bar::init_native as init_native_menu;
+mod info_ui;
 mod page_tools_ui;
 mod palette_ui;
 mod password_ui;
@@ -82,6 +84,8 @@ const TAB_FRESH: std::time::Duration = std::time::Duration::from_millis(600);
 pub struct Workspace {
     /// The next book offered at the end of one (`next_book.rs`).
     next_book: Option<next_book::Offer>,
+    /// The next chapter looked for at the end of a comic (`series.rs`).
+    chapter_hunt: Option<next_book::Hunt>,
     /// Del pressed once on a book: pressed again, it goes to the trash (`trash_file.rs`).
     trash_armed: Option<trash_file::Armed>,
     /// The menu bar's menu that is open (see `menu_bar.rs`).
@@ -155,7 +159,7 @@ pub struct Workspace {
     /// The page each row of the contents list last built points at: which
     /// entry is ringed is worked out from these, so scrolling within a
     /// section reuses the list instead of building it again per page.
-    toc_pages: Vec<Option<u32>>,
+    toc_pages: Vec<Option<(u32, Option<f32>)>>,
     /// The contents list's rows, built when it changes, drawn as they
     /// scroll into view.
     toc_data: Option<Rc<TocData>>,
@@ -283,6 +287,9 @@ pub struct Workspace {
     password_serial: u64,
     /// The custom zoom dialog (Ctrl+Shift+Y), when open.
     zoom_sheet: Option<zoom_ui::ZoomSheet>,
+    /// Document info, while it shows.
+    info_sheet: Option<info_ui::InfoSheet>,
+    info_serial: u64,
     zoom_serial: u64,
     /// Sign…: the key sheet, the placement, the confirm.
     sign: sign_ui::SignState,
@@ -350,6 +357,7 @@ impl Workspace {
             ui_trace: std::env::var_os("KITAB_TRACE_UI")
                 .map(|_| std::cell::Cell::new(std::time::Instant::now())),
             next_book: None,
+            chapter_hunt: None,
             trash_armed: None,
             bar_open: None,
             bar_bounds: Rc::default(),
@@ -433,6 +441,8 @@ impl Workspace {
             password: None,
             password_serial: 0,
             zoom_sheet: None,
+            info_sheet: None,
+            info_serial: 0,
             zoom_serial: 0,
             sign: Default::default(),
             page_tools: None,
@@ -793,6 +803,17 @@ impl Workspace {
             let recent = cx.background_spawn(async move { library.recent(24) }).await;
             let paths: Vec<PathBuf> = recent.iter().map(|i| i.path.clone()).collect();
             let _ = this.update(cx, |ws, cx| {
+                // A comic opened that may start a series: look again, so
+                // Home shows the Series chip.
+                let newest = recent.first().map(|i| i.path.clone());
+                if ws.shelves.has_series == Some(false)
+                    && newest.as_deref().is_some_and(series::is_comic)
+                    && ws.shelves.series_looked_at != newest
+                {
+                    ws.shelves.series_looked_at = newest;
+                    ws.shelves.has_series = None;
+                    ws.refresh_shelves(cx);
+                }
                 ws.recent = recent;
                 cx.notify();
             });
@@ -956,7 +977,8 @@ impl Workspace {
                         }
                         cx.notify();
                     }
-                    ReaderEvent::PastEnd => this.past_end(reader.clone(), window, cx),
+                    ReaderEvent::PastEnd => this.past_end(reader.clone(), false, window, cx),
+                    ReaderEvent::PushedPastEnd => this.past_end(reader.clone(), true, window, cx),
                     ReaderEvent::BookText(pt) => {
                         // Remembered across launches (settings.json `book_text_size`).
                         let pt = *pt;
@@ -2173,7 +2195,7 @@ impl Workspace {
         let key = TocKey {
             reader: reader.entity_id(),
             outline: outline_hash(r.outline()),
-            active: toc_active(&self.toc_pages, r.contents_position() as u32),
+            active: toc_active(&self.toc_pages, r.contents_spot()),
             markdown: r.is_markdown(),
             folds: self.toc_folds,
             serial: self.sidebar_serial,
@@ -2234,10 +2256,13 @@ impl Workspace {
             } else {
                 side_search::filter_outline(r.outline(), &query, 0, &mut Vec::new(), &mut rows);
             }
-            (r.contents_position() as u32, r.is_markdown())
+            (r.contents_spot(), r.is_markdown())
         };
         let labels = reader.read(cx).labels(st).map(<[String]>::to_vec);
-        self.toc_pages = rows.iter().map(|row| row.item.page).collect();
+        self.toc_pages = rows
+            .iter()
+            .map(|row| row.item.page.map(|p| (p, row.item.y)))
+            .collect();
         let active_ix = toc_active(&self.toc_pages, current);
         if rows.is_empty() {
             return div()
@@ -2348,6 +2373,7 @@ impl Workspace {
         let reader = d.reader.clone();
         let doc_path = reader.read(cx).path.clone();
         let target = item.page;
+        let spot = item.y;
         let menu_reader = reader.clone();
         let menu_title = item.title.clone();
         let reader = reader.clone();
@@ -2387,7 +2413,7 @@ impl Workspace {
             })
             .on_click(move |_, _, cx| {
                 if let Some(p) = target {
-                    reader.update(cx, |r, cx| r.jump_to(p, cx));
+                    reader.update(cx, |r, cx| r.jump_to_spot(p, spot, cx));
                 }
             })
             .child(if kids {
@@ -4044,10 +4070,37 @@ struct TocKey {
     query: u64,
 }
 
-/// The contents list's current entry: the last one whose page is at or
-/// before the current page.
-fn toc_active(pages: &[Option<u32>], current: u32) -> Option<usize> {
-    pages.iter().rposition(|p| p.is_some_and(|p| p <= current))
+/// The contents list's current entry: the furthest on whose heading has
+/// reached `at` (a page, and how far down it the top of the view is; none
+/// while the page's top is in view). Entries with no spot on their page
+/// count as its top. Of entries at the same spot, and of a page's entries
+/// while its top is in view, the first: a page that starts three chapters
+/// is in the first of them until you scroll past it (#73).
+fn toc_active(entries: &[Option<(u32, Option<f32>)>], at: (u32, Option<f32>)) -> Option<usize> {
+    let (page, down) = at;
+    let spot = |e: (u32, Option<f32>)| (e.0, e.1.unwrap_or(0.0));
+    // Top of the page in view: as far as its first entry.
+    let down = down.unwrap_or_else(|| {
+        entries
+            .iter()
+            .flatten()
+            .filter(|e| e.0 == page)
+            .map(|&e| spot(e).1)
+            .fold(f32::INFINITY, f32::min)
+            .max(0.0)
+    });
+    let mut best: Option<(usize, (u32, f32))> = None;
+    for (ix, e) in entries.iter().enumerate() {
+        let Some(e) = *e else { continue };
+        let (p, y) = spot(e);
+        if p > page || (p == page && y > down) {
+            continue;
+        }
+        if best.is_none_or(|(_, b)| (p, y) > b) {
+            best = Some((ix, (p, y)));
+        }
+    }
+    best.map(|(ix, _)| ix)
 }
 
 /// An outline entry without the entries under it, for a row of the list
@@ -4056,6 +4109,7 @@ pub(super) fn shallow(it: &OutlineItem) -> OutlineItem {
     OutlineItem {
         title: it.title.clone(),
         page: it.page,
+        y: it.y,
         uri: it.uri.clone(),
         open: it.open,
         children: Vec::new(),
@@ -4502,6 +4556,11 @@ impl Workspace {
                 if let Some(path) = ws.active_reader().map(|r| r.read(cx).path.clone()) {
                     copy_path(&path, cx);
                     ws.toast("Copied the file's path", false, None, cx);
+                }
+            }))
+            .on_action(cx.listener(|ws, _: &DocumentInfo, window, cx| {
+                if let Some(r) = ws.active_reader().cloned() {
+                    ws.open_doc_info(r, window, cx);
                 }
             }))
             .on_action(cx.listener(|ws, _: &ShowInFolder, _, cx| {
@@ -5815,29 +5874,40 @@ impl Workspace {
             .key("Ctrl+G")]);
         }
         if !selecting {
-            items.extend([
-                {
-                    let marked = reader.read(cx).is_bookmarked(page as u32);
-                    let label = match (marked, md) {
-                        (true, _) => "Remove bookmark",
-                        (false, true) => "Bookmark this section",
-                        (false, false) => "Bookmark this page",
-                    };
-                    MenuItem::new(label, {
+            items.extend([{
+                let marked = reader.read(cx).is_bookmarked(page as u32);
+                let label = match (marked, md) {
+                    (true, _) => "Remove bookmark",
+                    (false, true) => "Bookmark this section",
+                    (false, false) => "Bookmark this page",
+                };
+                MenuItem::new(label, {
+                    let reader = reader.clone();
+                    move |_, cx: &mut App| {
+                        reader.update(cx, |r, cx| {
+                            r.jump_to(page as u32, cx);
+                            r.toggle_bookmark(cx)
+                        })
+                    }
+                })
+                .icon("bookmark")
+                .key("Ctrl+D")
+                .disabled(!reader.read(cx).can_bookmark())
+            }]);
+            // A note pinned where the page was right-clicked (where markup
+            // is on and the file can take it).
+            if reader.read(cx).can_markup(cx) {
+                items.push(
+                    MenuItem::new("Add a note here", {
                         let reader = reader.clone();
-                        move |_, cx: &mut App| {
-                            reader.update(cx, |r, cx| {
-                                r.jump_to(page as u32, cx);
-                                r.toggle_bookmark(cx)
-                            })
+                        move |window: &mut Window, cx: &mut App| {
+                            reader.update(cx, |r, cx| r.add_note_at(at, window, cx))
                         }
                     })
-                    .icon("bookmark")
-                    .key("Ctrl+D")
-                    .disabled(!reader.read(cx).can_bookmark())
-                },
-                MenuItem::Separator,
-            ]);
+                    .icon("note"),
+                );
+            }
+            items.push(MenuItem::Separator);
         }
         if !selecting && reader.read(cx).can_read_aloud() {
             match reader.read(cx).reading_aloud() {
@@ -5889,6 +5959,35 @@ impl Workspace {
                 .disabled(!may_copy),
             );
             items.push(
+                MenuItem::new(
+                    if md {
+                        "Copy with title"
+                    } else {
+                        "Copy with title and page"
+                    },
+                    {
+                        let reader = reader.clone();
+                        move |_, cx: &mut App| reader.update(cx, |r, cx| r.copy_selection_cited(cx))
+                    },
+                )
+                .icon("copy")
+                .disabled(!may_copy),
+            );
+            // Headings, lists and bold or italic words, from the fonts. A
+            // Markdown document's selection is its text already.
+            if !md {
+                items.push(
+                    MenuItem::new("Copy as Markdown", {
+                        let reader = reader.clone();
+                        move |_, cx: &mut App| {
+                            reader.update(cx, |r, cx| r.copy_selection_markdown(cx))
+                        }
+                    })
+                    .icon("markdown")
+                    .disabled(!may_copy),
+                );
+            }
+            items.push(
                 MenuItem::new(format!("Find “{preview}”"), {
                     let reader = reader.clone();
                     move |window: &mut Window, cx: &mut App| {
@@ -5924,6 +6023,15 @@ impl Workspace {
                         None => item,
                     });
                 }
+                items.push(
+                    MenuItem::new("Add a note", {
+                        let reader = reader.clone();
+                        move |window: &mut Window, cx: &mut App| {
+                            reader.update(cx, |r, cx| r.add_note_at(at, window, cx))
+                        }
+                    })
+                    .icon("note"),
+                );
             }
             // Look up: each site turned on in Settings opens in the browser
             // with the selection. Not where the document forbids copying.
@@ -5980,6 +6088,7 @@ impl Workspace {
                 .icon("download"),
             );
             items.push(MenuItem::Separator);
+            items.push(self.doc_info_item(&reader, cx));
             items.push(file_item_copy(&path));
             items.push(file_item_reveal(&path));
             self.open_menu(at, false, 300.0, items, window, cx);
@@ -6010,9 +6119,24 @@ impl Workspace {
         ]);
         items.extend(self.pdf_tool_items(&reader, cx));
         items.push(MenuItem::Separator);
+        items.push(self.doc_info_item(&reader, cx));
         items.push(file_item_copy(&path));
         items.push(file_item_reveal(&path));
         self.open_menu(at, false, 300.0, items, window, cx);
+    }
+
+    /// Document info… for `reader`'s file (the page and tab menus).
+    fn doc_info_item(&self, reader: &Entity<Reader>, cx: &mut Context<Self>) -> MenuItem {
+        let open = reader.read(cx).status == crate::reader::Status::Open;
+        let reader = reader.clone();
+        MenuItem::new(
+            "Document info…",
+            self.on_ws(cx, move |ws, window, cx| {
+                ws.open_doc_info(reader.clone(), window, cx)
+            }),
+        )
+        .icon("info")
+        .disabled(!open)
     }
 
     /// Hide the dock, or show it again (Ctrl+., its arrow, its handle).
@@ -6880,6 +7004,7 @@ impl Workspace {
         if let Some(reader) = self.tabs.get(ix).cloned() {
             items.extend(self.pdf_tool_items(&reader, cx));
             items.push(MenuItem::Separator);
+            items.push(self.doc_info_item(&reader, cx));
         }
         items.push(file_item_copy(&path));
         items.push(file_item_reveal(&path));
@@ -6916,6 +7041,33 @@ impl Workspace {
             .disabled(!exists || self.tabs.is_empty()),
         ];
         let mut items = items;
+        // A series on the Series shelf: from its start, and its folder.
+        if self.shelves.kind == crate::library::ShelfKind::Series
+            && let Some(series) = self.shelves.series.get(&path)
+        {
+            let first = series.first.clone();
+            items.push(
+                MenuItem::new(
+                    "Start from chapter 1",
+                    self.on_ws(cx, move |ws, window, cx| {
+                        ws.open_tab(first.clone(), window, cx)
+                    }),
+                )
+                .icon("book")
+                .disabled(series.first == path),
+            );
+            let root = series.root.clone();
+            items.push(
+                MenuItem::new("Show series folder", move |_, cx: &mut App| {
+                    reveal_in_folder(root.clone(), cx)
+                })
+                .icon("folder-open"),
+            );
+            // Nothing that would act on the one chapter (favourite, finish,
+            // remove or delete it) on a card that stands for the series.
+            self.open_menu(at, false, 240.0, items, window, cx);
+            return;
+        }
         if !exists {
             // Moved or renamed: show Kitab where it is, and its reading
             // place, bookmarks and marks come along.
@@ -7104,19 +7256,53 @@ impl Workspace {
             Some(p) => format!("Go to page {}", p + 1),
             None => "Go to section".to_string(),
         };
-        let items = vec![
-            MenuItem::new(label, move |_, cx: &mut App| {
-                if let Some(p) = page {
-                    reader.update(cx, |r, cx| r.jump_to(p, cx));
+        // Pages as shown (labels where the document has them); Markdown's
+        // entries are sections, with no page to name.
+        let (shown, list) = {
+            let r = reader.read(cx);
+            let st = Style::get(cx);
+            let md = r.is_markdown();
+            let name = |p: u32| (!md).then(|| r.page_label(p as usize, st));
+            (
+                page.and_then(name),
+                crate::cite::outline_markdown(r.outline(), &name),
+            )
+        };
+        let mut items = vec![
+            MenuItem::new(label, {
+                let reader = reader.clone();
+                move |_, cx: &mut App| {
+                    if let Some(p) = page {
+                        reader.update(cx, |r, cx| r.jump_to(p, cx));
+                    }
                 }
             })
             .icon("chevron-right")
             .disabled(page.is_none()),
-            MenuItem::new("Copy title", move |_, cx: &mut App| {
-                cx.write_to_clipboard(ClipboardItem::new_string(title.clone()))
+            MenuItem::Separator,
+            MenuItem::new("Copy title", {
+                let title = title.clone();
+                move |_, cx: &mut App| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(title.clone()))
+                }
             })
             .icon("copy"),
         ];
+        if let Some(p) = shown {
+            let text = crate::cite::title_with_page(&title, Some(&p));
+            items.push(
+                MenuItem::new("Copy title and page", move |_, cx: &mut App| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                })
+                .icon("copy"),
+            );
+        }
+        items.push(
+            MenuItem::new("Copy contents as a list", move |_, cx: &mut App| {
+                cx.write_to_clipboard(ClipboardItem::new_string(list.clone()))
+            })
+            .icon("outline"),
+        );
         self.open_menu(at, false, 220.0, items, window, cx);
     }
 
@@ -7250,6 +7436,7 @@ impl Workspace {
         out.extend(self.print_view(st, cx));
         out.extend(self.password_view(st, cx));
         out.extend(self.zoom_view(st, cx));
+        out.extend(self.doc_info_view(st, cx));
         out.extend(self.sign_view(st, cx));
         out.extend(self.sign_confirm_view(st, cx));
         out.extend(self.page_tools_view(st, cx));
@@ -7536,6 +7723,51 @@ impl Workspace {
                 },
                 MenuItem::Separator,
             ],
+            // A link out of the document: copy it, as is or as Markdown, or
+            // open it as a click would (only the schemes a click opens).
+            MenuTarget::Link { uri, text } => {
+                let opens = crate::reader::opens_uri(&uri);
+                let mail = uri.to_ascii_lowercase().starts_with("mailto:");
+                let shown = uri.trim().to_string();
+                let markdown = crate::cite::markdown_link(&text, &uri);
+                vec![
+                    MenuItem::new(
+                        if mail {
+                            "Open in mail app"
+                        } else {
+                            "Open link"
+                        },
+                        {
+                            let uri = uri.clone();
+                            move |_, cx: &mut App| cx.open_url(&uri)
+                        },
+                    )
+                    .icon("external")
+                    .disabled(!opens),
+                    MenuItem::new(
+                        if mail {
+                            "Copy email address"
+                        } else {
+                            "Copy link"
+                        },
+                        move |_, cx: &mut App| {
+                            let text = match shown.split_once(':') {
+                                Some((s, addr)) if s.eq_ignore_ascii_case("mailto") => {
+                                    addr.split('?').next().unwrap_or(addr).to_string()
+                                }
+                                _ => shown.clone(),
+                            };
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        },
+                    )
+                    .icon("link"),
+                    MenuItem::new("Copy as Markdown link", move |_, cx: &mut App| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()))
+                    })
+                    .icon("markdown"),
+                    MenuItem::Separator,
+                ]
+            }
         }
     }
 }
@@ -7696,13 +7928,37 @@ mod pin_tests {
     #[test]
     fn the_ringed_entry_is_the_last_at_or_before_the_page() {
         use super::toc_active;
-        let pages = [Some(0), None, Some(4), Some(9), Some(9)];
-        assert_eq!(toc_active(&pages, 0), Some(0));
-        assert_eq!(toc_active(&pages, 3), Some(0));
-        assert_eq!(toc_active(&pages, 4), Some(2));
-        assert_eq!(toc_active(&pages, 50), Some(4));
-        assert_eq!(toc_active(&[None, Some(2)], 1), None);
-        assert_eq!(toc_active(&[], 1), None);
+        let at = |p| (p, None);
+        let pages = [0, 4, 9].map(|p| Some((p, None)));
+        let pages = [pages[0], None, pages[1], pages[2]];
+        assert_eq!(toc_active(&pages, at(0)), Some(0));
+        assert_eq!(toc_active(&pages, at(3)), Some(0));
+        assert_eq!(toc_active(&pages, at(4)), Some(2));
+        assert_eq!(toc_active(&pages, at(50)), Some(3));
+        assert_eq!(toc_active(&[None, Some((2, None))], at(1)), None);
+        assert_eq!(toc_active(&[], at(1)), None);
+    }
+
+    #[test]
+    fn a_page_of_chapters_lights_the_first_until_scrolled_past() {
+        use super::toc_active;
+        // Chapter 1 on page 2; chapters 2, 3 and 4 down page 5.
+        let toc = [
+            Some((2, Some(80.0))),
+            Some((5, Some(100.0))),
+            Some((5, Some(300.0))),
+            Some((5, Some(500.0))),
+        ];
+        // Page 5's top in view: its first chapter, not its last (#73).
+        assert_eq!(toc_active(&toc, (5, None)), Some(1));
+        // Scrolled down page 5: the last heading above the top of the view.
+        assert_eq!(toc_active(&toc, (5, Some(320.0))), Some(2));
+        assert_eq!(toc_active(&toc, (5, Some(90.0))), Some(0));
+        assert_eq!(toc_active(&toc, (6, None)), Some(3));
+        // No spots known: the page's first entry, all the way down it.
+        let flat = [Some((5, None)), Some((5, None)), Some((5, None))];
+        assert_eq!(toc_active(&flat, (5, None)), Some(0));
+        assert_eq!(toc_active(&flat, (5, Some(400.0))), Some(0));
     }
 
     #[test]
@@ -7711,6 +7967,7 @@ mod pin_tests {
         let leaf = |t: &str| OutlineItem {
             title: t.into(),
             page: Some(3),
+            y: None,
             uri: None,
             open: false,
             children: Vec::new(),
@@ -7718,6 +7975,7 @@ mod pin_tests {
         let it = OutlineItem {
             title: "Part".into(),
             page: Some(1),
+            y: None,
             uri: Some("u".into()),
             open: true,
             children: vec![leaf("a"), leaf("b")],

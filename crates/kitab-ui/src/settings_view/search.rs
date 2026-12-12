@@ -147,7 +147,17 @@ const INDEX: &[(Section, &str, &str)] = &[
     (
         Section::Reading,
         "Comics",
-        "manga right to left rtl japanese page order gap webtoon manhwa manhua strip seam space between pages",
+        "manga right to left rtl japanese page order gap webtoon manhwa manhua strip seam space between pages chapter next chapter series season volume go straight on continue",
+    ),
+    (
+        Section::Reading,
+        "Turning pages",
+        "mouse wheel whole page flip turn next previous notch click tap touch zones edges left right middle comics full page",
+    ),
+    (
+        Section::Reading,
+        "Pages side by side",
+        "two pages book view spread double facing single page gap spine new documents open in side-by-side",
     ),
     (
         Section::Home,
@@ -408,6 +418,17 @@ mod tests {
         for w in ["command line", "terminal", "CLI", "agent", "PATH"] {
             assert!(matches(w).iter().any(|(_, t)| *t == "Command line"), "{w}");
         }
+        assert!(matches("next chapter").iter().any(|(_, t)| *t == "Comics"));
+        assert!(
+            matches("two pages")
+                .iter()
+                .any(|(_, t)| *t == "Pages side by side")
+        );
+        assert!(
+            matches("tap zones")
+                .iter()
+                .any(|(_, t)| *t == "Turning pages")
+        );
         assert!(matches("   ").is_empty());
         assert!(matches("zzzz").is_empty());
     }

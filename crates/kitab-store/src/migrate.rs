@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_collections.sql"),
     include_str!("migrations/0005_page_text_rowids.sql"),
     include_str!("migrations/0006_collection_folders.sql"),
+    include_str!("migrations/0007_reading_spread.sql"),
 ];
 
 /// The schema version this build writes.

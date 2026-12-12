@@ -10,6 +10,7 @@ pub mod archive;
 mod form;
 mod legible;
 mod markup;
+pub mod md_copy;
 mod model;
 pub mod notes;
 mod ranges;

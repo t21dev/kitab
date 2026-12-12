@@ -64,10 +64,13 @@ impl AutoScroll {
     }
 }
 
-/// Faster the further the pointer is from the mark, past the dead zone.
+/// Faster the further the pointer is from the mark, past the dead zone,
+/// all the way to the window's edge, as in a browser: about 120 px a
+/// second just past it, 1,400 at 200 px and 11,000 at 800. (It stopped
+/// speeding up 290 px out before, at 2,100 px a second.)
 fn speed(d: f32) -> f32 {
     let far = (d.abs() - DEAD).max(0.0);
-    (far.powf(1.25) * 0.05).min(60.0) * d.signum()
+    (far.powf(1.5) * 0.0135).min(500.0) * d.signum()
 }
 
 /// The mark where scrolling started: a small round with up and down arrows.
@@ -126,6 +129,16 @@ mod tests {
         // And at 60 Hz the same distance in a second.
         let second_60 = step * (1.0 / 60.0) / STEP_TIME * 60.0;
         assert!((second_60 - second).abs() < 0.5);
+    }
+
+    #[test]
+    fn further_away_is_faster_right_to_the_edge() {
+        let at = |d: f32| speed(d) / STEP_TIME;
+        assert!(at(50.0) < 300.0, "{}", at(50.0));
+        assert!(at(-50.0) < 0.0);
+        // Still speeding up far from the mark, where it used to stop.
+        assert!(at(800.0) > 3.0 * at(300.0));
+        assert!(at(300.0) > 2.0 * at(150.0));
     }
 
     #[test]

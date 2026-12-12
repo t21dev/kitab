@@ -41,6 +41,8 @@ actions!(
         // manager, as the tab's menu does (GitHub #43).
         CopyFilePath,
         ShowInFolder,
+        // Document info: title, author, pages, size and the file's details.
+        DocumentInfo,
         // Navigate
         NextPage,
         PrevPage,

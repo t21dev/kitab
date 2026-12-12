@@ -86,6 +86,24 @@ fn format_label(f: Format) -> &'static str {
     }
 }
 
+/// "1 234 567": a number in groups of three, as file managers show sizes.
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Every entry in the contents, nested ones too.
+fn count_outline(items: &[kitab_core::OutlineItem]) -> usize {
+    items.iter().map(|i| 1 + count_outline(&i.children)).sum()
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     let word = if n == 1 { one } else { many };
     format!("{n} {word}")
@@ -105,6 +123,143 @@ impl Reader {
             });
         })
         .detach();
+    }
+
+    /// Document info's rows, as (label, value), from what's known now. The
+    /// file's own details and its dates come from [`Self::details_job`].
+    pub fn info_rows(&self) -> Vec<(String, String)> {
+        let Some(info) = self.info.as_ref() else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(String, String)> = Vec::new();
+        let mut row = |label: &str, value: String| rows.push((label.to_string(), value));
+        row(
+            "Title",
+            self.doc_title().unwrap_or_else(|| self.title().to_string()),
+        );
+        if let Some(author) = self.author() {
+            row("Author", author);
+        }
+        let lang = self
+            .md
+            .as_ref()
+            .and_then(|m| m.edit.as_ref())
+            .and_then(|e| e.lang);
+        row(
+            "Format",
+            match lang {
+                Some(lang) => super::kinds::file_kind(&self.path)
+                    .map_or(lang.label(), |k| k.label)
+                    .to_string(),
+                None => format_label(info.format).to_string(),
+            },
+        );
+        if let Some(md) = self.md.as_ref() {
+            row("Lines", md.source.lines().count().to_string());
+            row("Words", md.source.split_whitespace().count().to_string());
+        } else {
+            row("Pages", info.page_count.to_string());
+            if let Some(pt) = self.book_text() {
+                row("Text size", format!("{pt:.0} pt"));
+            } else if let Some(first) = info.page_sizes.first() {
+                let paper = |w: f32, h: f32| {
+                    let inches = format!("{:.1} × {:.1} in", w / 72.0, h / 72.0);
+                    let mm = format!("{:.0} × {:.0} mm", w / 72.0 * 25.4, h / 72.0 * 25.4);
+                    match paper_name(w, h) {
+                        Some(name) => format!("{name}, {mm} ({inches})"),
+                        None => format!("{mm} ({inches})"),
+                    }
+                };
+                let mixed = info
+                    .page_sizes
+                    .iter()
+                    .any(|s| (s.w - first.w).abs() > 2.0 || (s.h - first.h).abs() > 2.0);
+                row(
+                    "Page size",
+                    if mixed {
+                        let here = info
+                            .page_sizes
+                            .get(self.current_page())
+                            .copied()
+                            .unwrap_or(*first);
+                        format!("{} on this page; sizes vary", paper(here.w, here.h))
+                    } else {
+                        paper(first.w, first.h)
+                    },
+                );
+            }
+            if !info.outline.is_empty() {
+                row(
+                    "Contents",
+                    plural(count_outline(&info.outline), "entry", "entries"),
+                );
+            }
+            if info.right_to_left {
+                row("Direction", "Pages run right to left".into());
+            }
+        }
+        if let Some(bytes) = self.file_size {
+            row(
+                "File size",
+                if bytes < 1024 {
+                    human_size(bytes)
+                } else {
+                    format!("{} ({} bytes)", human_size(bytes), group_digits(bytes))
+                },
+            );
+        }
+        // Only a PDF can be locked; a book or a Markdown file says nothing.
+        match &info.encryption {
+            Some(e) => row("Security", format!("Encrypted ({e})")),
+            None if self.md.is_none() && info.format == Format::Pdf => {
+                row("Security", "Not encrypted".into())
+            }
+            None => {}
+        }
+        let p = &info.permissions;
+        let barred: Vec<&str> = [
+            (!p.print, "printing"),
+            (!p.copy, "copying text"),
+            (!p.annotate, "markup"),
+            (!p.modify, "changes"),
+        ]
+        .into_iter()
+        .filter_map(|(no, what)| no.then_some(what))
+        .collect();
+        if !barred.is_empty() {
+            row("Not allowed", barred.join(", "));
+        }
+        if info.repaired {
+            row(
+                "Repaired",
+                "The file was damaged; Kitab repaired it to open it".into(),
+            );
+        }
+        row(
+            "Location",
+            self.path
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_string(),
+        );
+        rows
+    }
+
+    /// Work for a background thread: the file's own details (subject,
+    /// keywords, the apps that made it, its dates; PDFs) and when the file
+    /// was last changed on disk, as Document info rows.
+    pub fn details_job(&self) -> impl FnOnce() -> Vec<(String, String)> + Send + 'static {
+        let (engine, doc, path) = (self.engine.clone(), self.doc, self.path.clone());
+        move || {
+            let mut rows = doc.map(|d| engine.details(d)).unwrap_or_default();
+            if let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                let when = kitab_os::local_time(modified);
+                if !when.is_empty() {
+                    rows.push(("Saved on disk".to_string(), when));
+                }
+            }
+            rows
+        }
     }
 
     /// The left side: facts about the file.

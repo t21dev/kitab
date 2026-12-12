@@ -36,6 +36,14 @@ pub(super) struct ShelfState {
     /// Each shelf as last loaded: going back to one shows it at once, and
     /// the fresh copy replaces it when it comes.
     pub cache: std::collections::HashMap<ShelfKind, Vec<RecentItem>>,
+    /// The Series shelf's series by the chapter each card opens: its cover
+    /// (the first chapter) and folder, for the card and its menu.
+    pub series: std::collections::HashMap<PathBuf, super::series::Series>,
+    /// The library has a series: Home shows the Series chip. `None` until
+    /// looked for (again after a scan finds new documents).
+    pub has_series: Option<bool>,
+    /// The newest comic on Recent when series were last looked for.
+    pub series_looked_at: Option<PathBuf>,
     /// Counts loads, so a slow one that ends after a newer one began is
     /// dropped.
     pub load: u64,
@@ -60,16 +68,27 @@ impl Workspace {
         let sort = Style::get(cx).shelf_sort(kind);
         self.shelves.load += 1;
         let load = self.shelves.load;
+        let look_for_series = self.shelves.has_series.is_none();
         cx.spawn(async move |this, cx| {
-            let (collections, items, size) = cx
+            let (collections, items, size, series) = cx
                 .background_spawn(async move {
                     // A count, not the whole library, unless All is showing.
                     let size = library.library_size();
+                    // The series, from every document (on the Series shelf,
+                    // or once to know whether to show its chip).
+                    let series = (kind == ShelfKind::Series || look_for_series).then(|| {
+                        super::series::find_series(
+                            &library.shelf(ShelfKind::All, ShelfSort::Opened),
+                        )
+                    });
                     let items = match kind {
                         ShelfKind::Recent => None,
+                        ShelfKind::Series => {
+                            Some(series.iter().flatten().map(|s| s.card.clone()).collect())
+                        }
                         _ => Some(library.shelf(kind, sort)),
                     };
-                    (library.collections(), items, size)
+                    (library.collections(), items, size, series)
                 })
                 .await;
             let _ = this.update(cx, |ws, cx| {
@@ -85,6 +104,19 @@ impl Workspace {
                 }
                 ws.shelves.collections = collections;
                 ws.shelves.library_size = size;
+                if let Some(series) = series {
+                    ws.shelves.has_series = Some(!series.is_empty());
+                    ws.shelves.series = series
+                        .into_iter()
+                        .map(|s| (s.card.path.clone(), s))
+                        .collect();
+                    // No series left: off the shelf that showed them.
+                    if ws.shelves.kind == ShelfKind::Series && ws.shelves.series.is_empty() {
+                        ws.shelves.kind = ShelfKind::All;
+                        ws.refresh_shelves(cx);
+                        return;
+                    }
+                }
                 // Documents from watched folders, none opened yet: Home
                 // shows them (All) rather than an empty Recent.
                 if ws.shelves.kind == ShelfKind::Recent && ws.recent.is_empty() && size > 0 {
@@ -244,6 +276,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 ws.shelves.scanning = false;
                 if added > 0 {
+                    ws.shelves.has_series = None;
                     ws.refresh_shelves(cx);
                 }
                 if added > 0 || say {
@@ -274,6 +307,7 @@ impl Workspace {
             ShelfKind::Favourites => "Favourites".into(),
             ShelfKind::InProgress => "In progress".into(),
             ShelfKind::Finished => "Finished".into(),
+            ShelfKind::Series => "Series".into(),
             ShelfKind::Collection(id) => self
                 .shelves
                 .collections
@@ -292,6 +326,10 @@ impl Workspace {
             (ShelfKind::InProgress, "In progress".to_string()),
             (ShelfKind::Finished, "Finished".to_string()),
         ];
+        // Comics in series (GitHub #60): one card each.
+        if self.shelves.has_series == Some(true) {
+            kinds.push((ShelfKind::Series, "Series".to_string()));
+        }
         kinds.extend(self.shelves.collections.iter().map(|c| {
             (
                 ShelfKind::Collection(c.id),
@@ -421,7 +459,7 @@ impl Workspace {
                     }),
             );
         }
-        let sorting = self.shelves.kind != ShelfKind::Recent;
+        let sorting = self.shelves.kind.sort_key().is_some();
         if sorting {
             let kind = self.shelves.kind;
             let sort = st.shelf_sort(kind);

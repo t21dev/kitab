@@ -141,20 +141,28 @@ impl Reader {
     /// The layout that fills the reading area at 100 %, at text size `em`,
     /// in the reader's typography: half of it for each page of a spread
     /// (two pages, or book view).
+    /// Presenting, the whole screen instead, with no margin around the
+    /// pages: shown fitted to the screen, a page laid out to the reading
+    /// area left bands either side, wider with the sidebar open (GitHub #70).
     fn layout_for_window(&self, em: f32, style: kitab_core::BookStyle) -> Option<BookLayout> {
-        let (vw, vh) = self.viewport;
+        let presenting = self.present.as_ref().and_then(|p| p.area);
+        let (vw, vh) = presenting.unwrap_or(self.viewport);
         if vw <= 0.0 || vh <= 0.0 {
             return None;
         }
         let side = |v: f32| (v / PX_PER_PT_AT_100).round().clamp(100.0, 10_000.0);
+        let (margin, top, spine) = match presenting {
+            Some(_) => (0.0, 0.0, self.spread_gap),
+            None => (GAP, self.top_inset, self.spread_gap),
+        };
         let width = if self.spread_on() {
-            (vw - 2.0 * GAP - SPREAD_GAP) / 2.0
+            (vw - 2.0 * margin - spine) / 2.0
         } else {
-            vw - 2.0 * GAP
+            vw - 2.0 * margin
         };
         Some(BookLayout {
             width: side(width),
-            height: side(vh - 2.0 * GAP - self.top_inset),
+            height: side(vh - 2.0 * margin - top),
             em: crate::settings::clamp_book_text(em),
             style,
         })
@@ -230,7 +238,12 @@ impl Reader {
         let info = self.info.as_ref();
         let count = info.map_or(1, |i| i.page_count);
         let outline = info.map_or(&[][..], |i| i.outline.as_slice());
-        anchor_of(self.current_page() as u32, count, outline)
+        // Presenting, the page on screen; the list stays where reading left it.
+        let page = self
+            .present
+            .as_ref()
+            .map_or(self.current_page(), |p| p.page);
+        anchor_of(page as u32, count, outline)
     }
 
     fn finish_book_layout(
@@ -269,6 +282,15 @@ impl Reader {
                     offset_in_item: px(0.0),
                 });
                 self.last_page = page as usize;
+                // Presenting: the same place in the new pages. The pictures
+                // kept up between pages are of the old ones.
+                let lead = self.row_lead(page as usize);
+                if let Some(p) = self.present.as_mut() {
+                    p.page = lead;
+                    p.shown
+                        .store(lead as u64, std::sync::atomic::Ordering::Relaxed);
+                    p.last = None;
+                }
                 if self.find.open && !self.find.query.trim().is_empty() {
                     self.search(cx);
                 }
@@ -308,6 +330,7 @@ mod tests {
         OutlineItem {
             title: format!("Chapter at {page}"),
             page: Some(page),
+            y: None,
             uri: None,
             open: false,
             children: Vec::new(),

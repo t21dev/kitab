@@ -536,10 +536,16 @@ impl Workspace {
         st: &Style,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A series' card wears its first chapter's cover, whichever
+        // chapter it opens.
+        let series_cover = (self.shelves.kind == crate::library::ShelfKind::Series)
+            .then(|| self.shelves.series.get(&item.path).map(|s| s.first.clone()))
+            .flatten();
+        let cover_path = series_cover.as_deref().unwrap_or(&item.path).to_path_buf();
         let state = if item.missing {
             CoverState::Generated
         } else {
-            self.cover_image(&item.path, cx)
+            self.cover_image(&cover_path, cx)
         };
         let face = match state {
             CoverState::Ready(image, at) => {
@@ -548,7 +554,7 @@ impl Workspace {
                 let slim = (!image.kitab_is_husk()).then(|| {
                     let (painted, path, this) = (
                         self.home.painted.clone(),
-                        item.path.clone(),
+                        cover_path.clone(),
                         cx.weak_entity(),
                     );
                     gpui::canvas(

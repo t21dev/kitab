@@ -77,6 +77,59 @@ pub fn local_today() -> String {
     }
 }
 
+/// `t` on this computer's clock and time zone, "YYYY-MM-DD HH:MM" (when a
+/// file was saved, in Document info). Empty if it can't be read.
+pub fn local_time(t: std::time::SystemTime) -> String {
+    let Ok(since) = t.duration_since(std::time::UNIX_EPOCH) else {
+        return String::new();
+    };
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+        // 100 ns steps since 1601-01-01.
+        let ticks = since.as_nanos() / 100 + 116_444_736_000_000_000;
+        let ft = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        // SAFETY: both calls only read the structs given and fill the
+        // zeroed ones, which outlive them.
+        let ok = unsafe {
+            FileTimeToSystemTime(&ft, &mut utc).is_ok()
+                && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+        };
+        if !ok {
+            return String::new();
+        }
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+        )
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: localtime_r writes only into the zeroed struct passed to
+        // it and is thread-safe.
+        unsafe {
+            let secs = since.as_secs() as libc::time_t;
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&secs, &mut tm).is_null() {
+                return String::new();
+            }
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min
+            )
+        }
+    }
+}
+
 /// The Windows session this process runs in (the screen, or a Remote
 /// Desktop sign-in); 0 elsewhere. Two sessions of one user are two Kitabs.
 pub fn session_id() -> u32 {

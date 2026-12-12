@@ -195,6 +195,7 @@ fn convert(
         out.push(OutlineItem {
             title: b.title.trim().to_string(),
             page,
+            y: None,
             uri,
             open: false,
             children: convert(&b.children, names, page_count, depth + 1, budget),

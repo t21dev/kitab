@@ -3,8 +3,10 @@
 //! GitHub #9: going on past the last page offers the next file in the same
 //! folder (name order, numbers counted: "Vol 2" before "Vol 10"), and going
 //! on once more opens it in the same tab. Settings › Reading turns it off.
+//! A comic in a series goes straight on to its next chapter (`series.rs`).
 
 use super::Workspace;
+use super::series::{SeriesNext, is_comic, series_next};
 use crate::reader::Reader;
 use crate::style::Style;
 use gpui::{AppContext, Context, Entity, EntityId, Window};
@@ -16,6 +18,9 @@ use std::time::{Duration, Instant};
 const OFFER_FOR: Duration = Duration::from_secs(8);
 /// A held key repeats; only a press after a pause this long takes the offer.
 const PAUSE: Duration = Duration::from_millis(250);
+/// The wheel still turning from the push that opened a chapter doesn't
+/// push on through the next one for this long.
+const SETTLE: Duration = Duration::from_secs(1);
 
 pub(super) struct Offer {
     reader: EntityId,
@@ -27,16 +32,162 @@ pub(super) struct Offer {
     toast: u64,
 }
 
+/// The next chapter looked for at the end of a comic (GitHub #60).
+pub(super) struct Hunt {
+    reader: EntityId,
+    state: HuntState,
+}
+
+impl Hunt {
+    /// A chapter just opened: `reader`'s own hunt is still to come.
+    fn opened(reader: EntityId) -> Self {
+        Self {
+            reader,
+            state: HuntState::Opened(Instant::now()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum HuntState {
+    /// The folder is being read.
+    Looking,
+    /// "That was the last chapter." was said then; not again for a while.
+    Said(Instant),
+    /// Not a series: the next-book offer applies to this comic.
+    NotSeries,
+    /// Opened as the next chapter then (`SETTLE`).
+    Opened(Instant),
+}
+
 impl Workspace {
+    /// Going on past the last page; `pushed`: by pushing on with the wheel,
+    /// which goes on only to a next chapter.
     pub(super) fn past_end(
+        &mut self,
+        reader: Entity<Reader>,
+        pushed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let st = Style::get(cx);
+        let id = reader.entity_id();
+        let path = reader.read(cx).path.clone();
+        if st.next_chapter && is_comic(&path) {
+            match self.chapter_hunt.as_ref().filter(|h| h.reader == id) {
+                Some(Hunt {
+                    state: HuntState::NotSeries,
+                    ..
+                }) => {}
+                Some(Hunt {
+                    state: HuntState::Looking,
+                    ..
+                }) => return,
+                Some(Hunt {
+                    state: HuntState::Said(at),
+                    ..
+                }) if at.elapsed() < OFFER_FOR => return,
+                Some(Hunt {
+                    state: HuntState::Opened(at),
+                    ..
+                }) if pushed && at.elapsed() < SETTLE => return,
+                _ => {
+                    self.hunt_next_chapter(reader, path, pushed, window, cx);
+                    return;
+                }
+            }
+        }
+        if pushed || !st.next_book {
+            return;
+        }
+        self.offer_next_book(reader, window, cx);
+    }
+
+    /// A comic: its next chapter opens in its place, or the next-book
+    /// offer comes when it isn't one of a series.
+    fn hunt_next_chapter(
+        &mut self,
+        reader: Entity<Reader>,
+        path: PathBuf,
+        pushed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = reader.entity_id();
+        self.chapter_hunt = Some(Hunt {
+            reader: id,
+            state: HuntState::Looking,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let next = cx.background_spawn(async move { series_next(&path) }).await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                // Closed or moved on meanwhile: nothing to do.
+                if !ws.chapter_hunt.as_ref().is_some_and(|h| h.reader == id)
+                    || !ws.tabs.contains(&reader)
+                {
+                    return;
+                }
+                match next {
+                    SeriesNext::Next(next) => {
+                        ws.chapter_hunt = None;
+                        let text = format!("Next chapter: {}", stem_of(&next));
+                        ws.open_in_place(&reader, next.clone(), window, cx);
+                        if let Some(new) = ws.tabs.iter().find(|t| t.read(cx).path == next) {
+                            ws.chapter_hunt = Some(Hunt::opened(new.entity_id()));
+                        }
+                        ws.toast(text, false, None, cx);
+                    }
+                    SeriesNext::Last => {
+                        ws.chapter_hunt = Some(Hunt {
+                            reader: id,
+                            state: HuntState::Said(Instant::now()),
+                        });
+                        ws.toast("That was the last chapter.", false, None, cx);
+                    }
+                    SeriesNext::NotSeries => {
+                        ws.chapter_hunt = Some(Hunt {
+                            reader: id,
+                            state: HuntState::NotSeries,
+                        });
+                        if !pushed && Style::get(cx).next_book {
+                            ws.offer_next_book(reader, window, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `next` opens in `reader`'s tab, which closes; a presentation goes on
+    /// into it, still full screen.
+    fn open_in_place(
+        &mut self,
+        reader: &Entity<Reader>,
+        next: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let presenting = reader.read(cx).presenting();
+        let ix = self.tabs.iter().position(|t| t == reader);
+        self.insert_tab(next.clone(), ix.map(|i| i + 1), true, window, cx);
+        if presenting && let Some(new) = self.tabs.iter().find(|t| t.read(cx).path == next) {
+            new.update(cx, |r, cx| r.present_when_open(cx));
+            self.present_carried = true;
+        }
+        if let Some(ix) = ix {
+            self.close_tab(ix, window, cx);
+        }
+    }
+
+    /// The next file in the folder: offered on the first press, opened on
+    /// the next (#9).
+    fn offer_next_book(
         &mut self,
         reader: Entity<Reader>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !Style::get(cx).next_book {
-            return;
-        }
         let id = reader.entity_id();
         let now = Instant::now();
         if let Some(offer) = self.next_book.as_mut()
@@ -49,18 +200,7 @@ impl Workspace {
                 let toast = offer.toast;
                 self.next_book = None;
                 self.dismiss_toast(toast, cx);
-                let presenting = reader.read(cx).presenting();
-                let ix = self.tabs.iter().position(|t| *t == reader);
-                self.insert_tab(next.clone(), ix.map(|i| i + 1), true, window, cx);
-                // Presenting goes on into the next book, still full screen.
-                if presenting && let Some(new) = self.tabs.iter().find(|t| t.read(cx).path == next)
-                {
-                    new.update(cx, |r, cx| r.present_when_open(cx));
-                    self.present_carried = true;
-                }
-                if let Some(ix) = ix {
-                    self.close_tab(ix, window, cx);
-                }
+                self.open_in_place(&reader, next, window, cx);
             }
             return;
         }
@@ -98,6 +238,12 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+fn stem_of(p: &Path) -> String {
+    p.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn file_name(p: &Path) -> String {

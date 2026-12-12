@@ -56,6 +56,62 @@ impl OpenZoom {
     }
 }
 
+/// Pages across for a document opened for the first time (Settings ›
+/// Reading, GitHub #68). A document opened before keeps its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OpenSpread {
+    #[default]
+    Single,
+    Two,
+    Book,
+}
+
+impl OpenSpread {
+    pub const ALL: [OpenSpread; 3] = [Self::Single, Self::Two, Self::Book];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "Single page",
+            Self::Two => "Two pages",
+            Self::Book => "Book view",
+        }
+    }
+
+    pub fn spread(self) -> kitab_core::Spread {
+        match self {
+            Self::Single => kitab_core::Spread::Single,
+            Self::Two => kitab_core::Spread::Two,
+            Self::Book => kitab_core::Spread::Book,
+        }
+    }
+}
+
+/// Which documents a click on the page's left or right third turns the
+/// page in, and a click in its middle shows or hides everything around the
+/// page (Settings › Reading, GitHub #72). Off by default: a click there
+/// otherwise starts a text selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PageZones {
+    #[default]
+    Off,
+    Comics,
+    All,
+}
+
+impl PageZones {
+    pub const ALL: [PageZones; 3] = [Self::Off, Self::Comics, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Comics => "Comics",
+            Self::All => "All documents",
+        }
+    }
+}
+
 /// The typeface Markdown is read in (the dock's Aa button, Settings › Reading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -189,6 +245,8 @@ pub const PAGE_COLOUR_CUSTOM: &str = kitab_theme::paper::DEFAULT;
 pub const COMIC_GAP_DEFAULT: u16 = 22;
 /// The widest gap the Comics setting offers.
 pub const COMIC_GAP_MAX: u16 = 40;
+/// Two pages side by side meet at the spine unless changed (GitHub #26).
+pub const SPREAD_GAP_DEFAULT: u16 = 0;
 
 /// How far a notch of the mouse wheel scrolls the pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -943,6 +1001,15 @@ pub struct Settings {
     pub md_text: u16,
     /// How a document is sized the first time it is opened.
     pub open_zoom: OpenZoom,
+    /// Pages across for a document opened for the first time (Settings ›
+    /// Reading); one opened before comes back as it was read (GitHub #68).
+    pub open_spread: OpenSpread,
+    /// A mouse wheel's notch turns a whole page (a pair side by side), as
+    /// Next page does, rather than scrolling (GitHub #72). A touchpad
+    /// still scrolls.
+    pub wheel_turns_pages: bool,
+    /// Clicks on the page's edges turn pages (GitHub #72).
+    pub page_zones: PageZones,
     /// What the tab bar's + does.
     pub new_tab: NewTab,
     pub startup: Startup,
@@ -964,6 +1031,9 @@ pub struct Settings {
     /// Going on past the last page offers the next file in the folder, and
     /// a second press opens it (GitHub #9).
     pub next_book: bool,
+    /// A comic in a series goes straight on to its next chapter past its
+    /// last page (GitHub #60).
+    pub next_chapter: bool,
     /// Show a PDF's own page labels (i, ii, 1…) instead of plain page
     /// numbers, where it has them.
     pub page_labels: bool,
@@ -977,6 +1047,9 @@ pub struct Settings {
     /// Pixels between the pages of a comic (Settings › Reading › Comics),
     /// so webtoon strips can read as one image. PDFs and the rest keep theirs.
     pub comic_gap: u16,
+    /// Pixels between two pages side by side (Two pages, Book view and
+    /// presentation; GitHub #67). None by default: they meet at the spine.
+    pub spread_gap: u16,
     /// Settings › Reading › Sharper text (PDF and XPS), off by default.
     pub darker_text: bool,
     /// The wheel over the dock's page track scrolls the way the page does
@@ -1097,6 +1170,9 @@ impl Default for Settings {
             lookup_lang: String::new(),
             md_text: 100,
             open_zoom: OpenZoom::FitWidth,
+            open_spread: OpenSpread::Single,
+            wheel_turns_pages: false,
+            page_zones: PageZones::Off,
             new_tab: NewTab::Home,
             startup: Startup::Restore,
             system_theme: false,
@@ -1108,11 +1184,13 @@ impl Default for Settings {
             language: crate::i18n::SYSTEM.into(),
             comic_rtl: false,
             next_book: true,
+            next_chapter: true,
             page_labels: true,
             page_colour: PageColour::Original,
             page_colour_back: PageColour::Dark,
             wheel_step: WheelStep::Normal,
             comic_gap: COMIC_GAP_DEFAULT,
+            spread_gap: SPREAD_GAP_DEFAULT,
             darker_text: false,
             track_wheel_like_page: false,
             wheel_speed_up: false,
@@ -1212,6 +1290,9 @@ struct File {
     /// Percent.
     md_text_size: u16,
     open_zoom: OpenZoom,
+    open_spread: OpenSpread,
+    wheel_turns_pages: bool,
+    page_zones: PageZones,
     new_tab: NewTab,
     startup: Startup,
     system_theme: bool,
@@ -1225,11 +1306,13 @@ struct File {
     language: String,
     comic_rtl: bool,
     next_book: bool,
+    next_chapter: bool,
     page_labels: bool,
     page_colour: PageColour,
     page_colour_back: PageColour,
     wheel_step: WheelStep,
     comic_gap: u16,
+    spread_gap: u16,
     /// Newer than 1.12.0: an older Kitab ignores it.
     darker_text: bool,
     /// Newer than 1.20.1: an older Kitab ignores them.
@@ -1369,6 +1452,9 @@ impl From<Settings> for File {
             lookup_lang: s.lookup_lang,
             md_text_size: s.md_text,
             open_zoom: s.open_zoom,
+            open_spread: s.open_spread,
+            wheel_turns_pages: s.wheel_turns_pages,
+            page_zones: s.page_zones,
             new_tab: s.new_tab,
             startup: s.startup,
             system_theme: s.system_theme,
@@ -1380,11 +1466,13 @@ impl From<Settings> for File {
             language: s.language,
             comic_rtl: s.comic_rtl,
             next_book: s.next_book,
+            next_chapter: s.next_chapter,
             page_labels: s.page_labels,
             page_colour: s.page_colour,
             page_colour_back: s.page_colour_back,
             wheel_step: s.wheel_step,
             comic_gap: s.comic_gap,
+            spread_gap: s.spread_gap,
             darker_text: s.darker_text,
             track_wheel_like_page: s.track_wheel_like_page,
             wheel_speed_up: s.wheel_speed_up,
@@ -1492,6 +1580,9 @@ impl Settings {
                 100
             },
             open_zoom: f.open_zoom,
+            open_spread: f.open_spread,
+            wheel_turns_pages: f.wheel_turns_pages,
+            page_zones: f.page_zones,
             new_tab: f.new_tab,
             startup: f.startup,
             system_theme: f.system_theme,
@@ -1516,6 +1607,7 @@ impl Settings {
             },
             comic_rtl: f.comic_rtl,
             next_book: f.next_book,
+            next_chapter: f.next_chapter,
             page_labels: f.page_labels,
             page_colour: f.page_colour,
             page_colour_back: if f.page_colour_back == PageColour::Original {
@@ -1525,6 +1617,7 @@ impl Settings {
             },
             wheel_step: f.wheel_step,
             comic_gap: f.comic_gap.min(COMIC_GAP_MAX),
+            spread_gap: f.spread_gap.min(COMIC_GAP_MAX),
             darker_text: f.darker_text,
             track_wheel_like_page: f.track_wheel_like_page,
             wheel_speed_up: f.wheel_speed_up,
@@ -1653,6 +1746,9 @@ mod tests {
             lookup_lang: "ja".into(),
             md_text: 175,
             open_zoom: OpenZoom::FitPage,
+            open_spread: OpenSpread::Book,
+            wheel_turns_pages: true,
+            page_zones: PageZones::Comics,
             new_tab: NewTab::OpenFile,
             startup: Startup::LastFile,
             system_theme: true,
@@ -1664,11 +1760,13 @@ mod tests {
             language: "zh-TW".into(),
             comic_rtl: true,
             next_book: false,
+            next_chapter: false,
             page_labels: false,
             page_colour: PageColour::Dark,
             page_colour_back: PageColour::Grey,
             wheel_step: WheelStep::Short,
             comic_gap: 0,
+            spread_gap: 10,
             darker_text: true,
             track_wheel_like_page: true,
             wheel_speed_up: true,

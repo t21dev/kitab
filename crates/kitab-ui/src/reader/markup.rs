@@ -1183,6 +1183,40 @@ impl Reader {
         cx.notify();
     }
 
+    /// Add a note here (the page menu): a note pinned where the page was
+    /// right-clicked, its writer open, as the Note tool does with a click.
+    /// With text selected, the note goes at the selection's end.
+    pub fn add_note_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_markup(cx) {
+            return;
+        }
+        let spot = match self.select.range() {
+            Some((_, (p1, i1))) => self.layers.chars.get(&p1).and_then(|chars| {
+                let c = chars.get(i1.checked_sub(1)?)?;
+                Some((
+                    p1,
+                    PointPt {
+                        x: c.rect.x + c.rect.w,
+                        y: c.rect.y,
+                    },
+                ))
+            }),
+            None => None,
+        };
+        let spot = spot.or_else(|| {
+            let top = self.list.logical_scroll_top().item_ix;
+            let last = self.page_count().saturating_sub(1);
+            (top.saturating_sub(1)..=(top + 8).min(last))
+                .find(|&ix| self.sheet_bounds(ix).is_some_and(|b| b.contains(&at)))
+                .and_then(|ix| Some((ix as u32, self.page_point(ix, at)?)))
+        });
+        let Some((page, point)) = spot else {
+            return;
+        };
+        self.clear_selection(cx);
+        self.start_writing(page, point, true, None, String::new(), window, cx);
+    }
+
     /// Highlight, underline or strike the selected text: one box per line.
     pub fn mark_selection(&mut self, kind: &str, cx: &mut Context<Self>) {
         let Some(((p0, i0), (p1, i1))) = self.select.range() else {

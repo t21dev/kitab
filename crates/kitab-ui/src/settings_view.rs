@@ -1027,6 +1027,104 @@ fn reading(ws: &WeakEntity<Workspace>, st: &Style, hex: &HexState, window: &Wind
             st,
         ))
         .child(group(
+            "Pages side by side",
+            Some("For PDFs, books, comics, DjVu and XPS. Ctrl+6, Ctrl+7 and Ctrl+8 switch a document between single page, two pages and book view, and each document opens again the way you last read it."),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(well_row(
+                    "New documents open in",
+                    "The first time you open a document.",
+                    div()
+                        .id("open-spread")
+                        .child(segmented(
+                            crate::settings::OpenSpread::ALL
+                                .into_iter()
+                                .map(|v| {
+                                    (
+                                        SharedString::from(v.label()),
+                                        st.open_spread == v,
+                                        change(ws, move |s: &mut Style| s.open_spread = v),
+                                    )
+                                })
+                                .collect(),
+                            st,
+                        ))
+                        .into_any_element(),
+                    st,
+                ))
+                .child(well_row(
+                    "Gap between side-by-side pages",
+                    "In two pages, book view and presentation mode. At None the pages meet at the spine like an open book.",
+                    div()
+                        .id("spread-gap")
+                        .child(segmented(
+                            [
+                                ("None", 0u16),
+                                ("Hairline", 4),
+                                ("Small", 10),
+                                ("Normal", crate::settings::COMIC_GAP_DEFAULT),
+                                ("Wide", crate::settings::COMIC_GAP_MAX),
+                            ]
+                            .into_iter()
+                            .map(|(name, gap)| {
+                                (
+                                    SharedString::from(name),
+                                    st.spread_gap == gap,
+                                    change(ws, move |s: &mut Style| s.spread_gap = gap),
+                                )
+                            })
+                            .collect(),
+                            st,
+                        ))
+                        .into_any_element(),
+                    st,
+                )),
+            st,
+        ))
+        .child(group(
+            "Turning pages",
+            Some("For PDFs, books, comics, DjVu and XPS. Presentation mode always turns whole pages."),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(well_row(
+                    "Mouse wheel turns whole pages",
+                    "A notch of the wheel goes to the next or previous page (a pair side by side), as the arrow keys do. A page taller than the window shows its rest first. A touchpad still scrolls.",
+                    switch(
+                        "wheel-turns-pages",
+                        st.wheel_turns_pages,
+                        st,
+                        change(ws, |s: &mut Style| s.wheel_turns_pages = !s.wheel_turns_pages),
+                    ),
+                    st,
+                ))
+                .child(well_row(
+                    "Click the page edges",
+                    "A click on the left or right third of the pages turns the page (the other way in manga); a click in the middle shows or hides everything around the page, as Focus mode does. A double click there no longer selects a word.",
+                    div()
+                        .id("page-zones")
+                        .child(segmented(
+                            crate::settings::PageZones::ALL
+                                .into_iter()
+                                .map(|v| {
+                                    (
+                                        SharedString::from(v.label()),
+                                        st.page_zones == v,
+                                        change(ws, move |s: &mut Style| s.page_zones = v),
+                                    )
+                                })
+                                .collect(),
+                            st,
+                        ))
+                        .into_any_element(),
+                    st,
+                )),
+            st,
+        ))
+        .child(group(
             "Page colour",
             Some("For PDFs, comics, DjVu and XPS. Soft grey dims white paper to a light grey, for less glare; Dark turns white paper dark and keeps pictures' colours; Theme colours use your theme's page and text colours; Custom uses a colour you pick. Shift+I switches between the file's own colours and the one chosen here. Books and Markdown follow the theme already."),
             div()
@@ -1090,6 +1188,17 @@ fn reading(ws: &WeakEntity<Workspace>, st: &Style, hex: &HexState, window: &Wind
                         st.comic_rtl,
                         st,
                         change(ws, |s: &mut Style| s.comic_rtl = !s.comic_rtl),
+                    ),
+                    st,
+                ))
+                .child(well_row(
+                    "Go straight on to the next chapter",
+                    "For a comic that's one chapter of a series in its folder: going on past the last page opens the next chapter in the same tab, from one season's folder into the next. Other files keep the offer of the next book.",
+                    switch(
+                        "next-chapter",
+                        st.next_chapter,
+                        st,
+                        change(ws, |s: &mut Style| s.next_chapter = !s.next_chapter),
                     ),
                     st,
                 ))

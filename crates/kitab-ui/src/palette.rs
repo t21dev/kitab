@@ -66,6 +66,13 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "File",
+        "Document info…",
+        "properties details metadata author title size pages about file info",
+        true,
+        DocumentInfo
+    ),
+    cmd!(
+        "File",
         "Copy file path",
         "copy path location clipboard full name",
         true,

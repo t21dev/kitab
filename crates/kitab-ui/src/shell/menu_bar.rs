@@ -105,6 +105,7 @@ const MENUS: &[BarMenu] = &[
             row!("Print…", "Ctrl+P", Doc, Print),
             row!("Make a PDF from pictures…", "", Nothing, ImagesToPdf),
             None,
+            row!("Document info…", "", Doc, DocumentInfo),
             row!("Copy file path", "Shift+Alt+C", Doc, CopyFilePath),
             #[cfg(target_os = "macos")]
             row!("Show in Finder", "Shift+Alt+R", Doc, ShowInFolder),

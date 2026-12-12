@@ -178,6 +178,9 @@ pub struct OutlineItem {
     pub title: String,
     /// Target page (0-based), if the entry points into this document.
     pub page: Option<u32>,
+    /// Where on that page the entry's heading is, in page points from the
+    /// top, when the file says (a PDF destination's top, an EPUB anchor).
+    pub y: Option<f32>,
     /// External link, if the entry points outside.
     pub uri: Option<String>,
     /// Whether the entry starts open (PDF /Count > 0).
@@ -331,6 +334,21 @@ pub struct ReadingState {
     pub rotation: u16,
     /// 0.0..=1.0, for the library's progress bars.
     pub progress: f32,
+    /// Pages across as last read. `None`: saved before Kitab kept it, so
+    /// the document opens as Settings › Reading says (GitHub #68).
+    pub spread: Option<Spread>,
+}
+
+/// How many pages across (View › Single page / Two pages / Book view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spread {
+    #[default]
+    Single,
+    /// Pages side by side in pairs: 1-2, 3-4…
+    Two,
+    /// The first page (the cover) alone, then pairs: 2-3, 4-5…, as a
+    /// printed book opens.
+    Book,
 }
 
 #[cfg(test)]

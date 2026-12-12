@@ -211,6 +211,9 @@ pub(crate) enum MenuTarget {
     },
     /// A local image file.
     Image(std::path::PathBuf),
+    /// A link out of the document (http, https, mailto) and its words, in
+    /// any format: Copy link, Copy as Markdown link, Open link.
+    Link { uri: String, text: String },
 }
 
 /// The diagram at `view`, clipped by its frame, which reports where it was

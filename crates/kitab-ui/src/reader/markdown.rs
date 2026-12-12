@@ -101,6 +101,8 @@ pub(super) fn code_doc(lang: kitab_md::code::Lang, text: &str) -> MdDoc {
 /// What a block needs while it draws.
 struct Draw<'a> {
     st: &'a Style,
+    /// How HTML around the block aligns it (a README's centred top).
+    align: Option<kitab_md::Align>,
     scale: f32,
     dir: &'a Path,
     reader: WeakEntity<Reader>,
@@ -434,6 +436,7 @@ impl Reader {
         let query = (self.find.open && !self.find.closing && !self.find.query.trim().is_empty())
             .then(|| self.find.query.trim().to_lowercase());
         let d = Draw {
+            align: md.doc.aligns.get(ix).copied(),
             st: &st,
             scale,
             dir: &md.dir,
@@ -2055,6 +2058,10 @@ fn inline_el(d: &Draw, inlines: &[Inline], base: Base, cx: &mut Context<Reader>)
         div()
             .flex()
             .flex_col()
+            .when(d.align == Some(kitab_md::Align::Center), |c| {
+                c.items_center()
+            })
+            .when(d.align == Some(kitab_md::Align::Right), |c| c.items_end())
             .gap(d.px(8.0))
             .children(parts)
             .into_any_element()
@@ -2075,8 +2082,12 @@ fn blank(inlines: &[Inline]) -> bool {
 fn image_el(d: &Draw, src: &str, alt: &str, size: (Option<f32>, Option<f32>)) -> AnyElement {
     let st = d.st;
     let lower = src.to_ascii_lowercase();
+    // Its text starts at its own edge: centred text in a box sized to it
+    // centres across the whole column and spilled out of the box (a
+    // README's centred badges). The box itself goes where the block aligns.
     let placeholder = |text: String| {
         div()
+            .text_left()
             .my(d.px(6.0))
             .px(d.px(12.0))
             .py(d.px(10.0))
@@ -2338,7 +2349,7 @@ fn text_el(d: &Draw, inlines: &[Inline], base: Base, _cx: &mut Context<Reader>) 
     let runs = super::md_select::select_runs(runs, part, d.sel_color());
     let text = SharedString::from(text);
     let styled = StyledText::new(text.clone()).with_runs(runs);
-    d.report(key, &styled, text);
+    d.report(key, &styled, text.clone());
     let container = div()
         .cursor(gpui::CursorStyle::IBeam)
         .text_size(d.px(base.size))
@@ -2351,8 +2362,36 @@ fn text_el(d: &Draw, inlines: &[Inline], base: Base, _cx: &mut Context<Reader>) 
     }
     let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
     let targets: Vec<String> = links.into_iter().map(|(_, t)| t).collect();
+    // A right-click on a link out of the document: the page menu starts
+    // with its items (Copy link…). Where it landed, from the text's layout.
+    let layout = styled.layout().clone();
+    let on_menu = {
+        let (reader, ranges, targets, text) = (
+            d.reader.clone(),
+            ranges.clone(),
+            targets.clone(),
+            text.clone(),
+        );
+        move |e: &gpui::MouseDownEvent, _: &mut gpui::Window, cx: &mut App| {
+            let Ok(at) = layout.index_for_position(e.position) else {
+                return;
+            };
+            let Some(i) = ranges.iter().position(|r| r.contains(&at)) else {
+                return;
+            };
+            let uri = targets[i].clone();
+            if !super::layer::safe_uri(&uri) {
+                return;
+            }
+            let words = text.get(ranges[i].clone()).unwrap_or_default().to_string();
+            let _ = reader.update(cx, |r, _| {
+                r.set_menu_target(super::diagram_view::MenuTarget::Link { uri, text: words })
+            });
+        }
+    };
     let reader = d.reader.clone();
     container
+        .on_mouse_down(gpui::MouseButton::Right, on_menu)
         .child(InteractiveText::new(d.id("md-text"), styled).on_click(
             ranges,
             move |i, _, cx: &mut App| {
@@ -2456,6 +2495,7 @@ pub(super) fn outline(doc: &MdDoc) -> Vec<kitab_core::OutlineItem> {
             out.push(kitab_core::OutlineItem {
                 title: h.text.clone(),
                 page: Some(h.block as u32),
+                y: None,
                 uri: None,
                 open: true,
                 children,

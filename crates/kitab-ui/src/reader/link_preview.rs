@@ -560,6 +560,40 @@ impl Reader {
                     .text_color(st.c(|c| c.faint))
                     .child("In this document"),
             )
+            // Copy: a reference's own text when the card shows one, else
+            // where the link goes ("Title, p. 42").
+            .child({
+                let (copy, tip) = match &p.text {
+                    Some(text) => (text.trim().to_string(), "Copy the reference"),
+                    None => {
+                        let title = self.doc_title().unwrap_or_else(|| self.title().to_string());
+                        let page = self.page_label(p.page as usize, st);
+                        (
+                            crate::cite::source_line(&title, Some((&page, &page))),
+                            "Copy where it goes (title and page)",
+                        )
+                    }
+                };
+                crate::kbd::stop(div().id("link-preview-copy"), st)
+                    .size(px(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(st.hover_bg()))
+                    .tip(tip)
+                    .on_click(move |_, _, cx: &mut App| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                    })
+                    .child(
+                        svg()
+                            .path(icon("copy"))
+                            .size(px(14.0))
+                            .text_color(st.c(|c| c.muted)),
+                    )
+            })
             .child(
                 crate::kbd::stop_solid(div().id("link-preview-go"), st)
                     .h(px(28.0))

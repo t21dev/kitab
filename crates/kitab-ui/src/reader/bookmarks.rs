@@ -163,6 +163,7 @@ mod tests {
         OutlineItem {
             title: title.into(),
             page: Some(page),
+            y: None,
             uri: None,
             open: false,
             children,
