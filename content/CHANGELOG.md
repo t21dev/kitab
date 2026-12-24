@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.70.0] - 2026-12-24
+
+Scrolling stays smooth with many documents open, books can use any font on your computer, pens work on Windows, and more than 35 reported bugs are fixed.
+
+Closes GitHub #90, #100, #101, #103, #116, #117, #118, #121, #125, #126, #133, #134, #135, #138, #139, #141, #142, #144, #145, #150, #173, #174, #175, #178, #179, #180, #182, #183, #192, #194, #196, #201, #202, #203, #209, #212, #217, #220 and #225.
+
+### Added
+- **How much you've read** (GitHub #90), next to the page number in the status bar: "12 % read", the same figure as Home's Continue reading.
+- **Books in any font on your computer** (GitHub #220): Settings › Reading › Books › Other font, like Markdown's. A font that is no longer installed leaves the book in its own.
+
+### Changed
+- **Every right-click menu row has an icon**: Close other tabs, Close tabs to the right, Reopen closed tab, the zoom and page layout rows, Follow the voice, the list of open tabs and Add to collection had none. A row that is on shows its check after the label.
+
+### Fixed
+- **Scrolling stays smooth with many documents open**: every step of a scroll drew the title bar and all its tabs again, and Markdown, AsciiDoc and other text pages got slower to draw the more documents had been opened.
+- **A book marked finished leaves Continue reading** (GitHub #212) on Home.
+- **The shelf chips on Home keep their gap**: on a shelf with a sort button they touched each other.
+- **A menu taller than the window scrolls** instead of squashing its rows and hiding its divider lines, and the arrow keys bring the row they pick into view.
+- **Keys work as soon as the last session's tabs are back**: they went to a tab out of sight until you clicked the page.
+- **The JSON editor flags malformed numbers and string escapes** (GitHub #203). Go to the error now points to the problem before formatting.
+- **Pens and pen tablets write on Windows** (GitHub #225): a pen draws, selects and clicks, where it only scrolled the page.
+
+**PDF forms and saving**
+- **A list that takes several answers keeps them** (GitHub #100): a click adds or removes one, and Esc closes the list.
+- **A list on a form marks its chosen answers on the page**, where every option looked the same, and a long one shows the first of them.
+- **Lists in Bangla, Hindi, Arabic and other scripts keep their letters and mark the chosen answer**, where the options could go blank or show no mark.
+- **A field repeated far apart in a long PDF shows the new value everywhere** (GitHub #116), not only on the page you typed it on.
+- **Undo brings back a radio button chosen on another page** (GitHub #121) instead of clearing the group.
+- **A drop-down shows its option names** (GitHub #134), not the codes the form stores, shows all of them near the foot of a page (GitHub #133), and takes your own answer where the form allows it (GitHub #142).
+- **Keeping or deleting pages no longer leaves contents entries and links to the removed ones** (GitHub #126).
+- **Underline and strikethrough follow the text on a sideways page** (GitHub #196).
+- **Highlighting a Select all reaches every page** (GitHub #117), up to 500, and one undo takes it back.
+- **Marks quotes only the highlighted words** (GitHub #183) of a highlight over several lines.
+
+**Books**
+- **A book keeps your place at any window size** (GitHub #150, #192, #194): when it's resized, reopened, or you go Back.
+- **Find sees a word that a line breaks at a soft hyphen** (GitHub #173), and copying it gives the whole word. It also sees a phrase that a page break splits (GitHub #174).
+- **A footnote preview shows the note its link points to** (GitHub #101), not the one before it or the heading above.
+- **A footnote preview keeps the book's own hyphens** (GitHub #145): "ABC-123" no longer shows as "ABC123".
+- **Links and contents entries reach a chapter with # in its file name** (GitHub #144).
+- **Letters like ẞ and Ẑ no longer show as blanks in a book** (GitHub #202).
+
+**Comics**
+- **Sideways photos stand upright in comics with WebP pages** (GitHub #138), and in CBR and CB7 comics.
+- **Comic pages named by timestamp are in order** (GitHub #135).
+- **Finder's hidden files no longer show as blank comic pages** (GitHub #175).
+
+**Places, links and shortcuts**
+- **Files that swapped names keep their own places and bookmarks** (GitHub #118).
+- **A pinned tab keeps its pin after its file is renamed** (GitHub #209), when Kitab is started with the new name.
+- **A wide page reopens where you left it** (GitHub #217), sideways too, and a link across one shows its spot (GitHub #179), not the page's middle.
+- **Alt+Left returns from a link further down the same page** (GitHub #139).
+- **A link to a heading in another Markdown file goes to the heading** (GitHub #182), and an AsciiDoc reference to a listing or other block jumps to it (GitHub #141).
+- **A shortcut swapped to Settings works over a document** (GitHub #201), not only on Home.
+
+**Text and export**
+- **Copying Indic text no longer breaks syllables apart** (GitHub #103), also in text export.
+- **A DjVu's text exports** (GitHub #125), with Export as text, Export as Markdown and `kitab text`, instead of the file being called damaged.
+- **The editor treats a letter and its accent as one** (GitHub #178) when moving, selecting and deleting forward.
+- **Linux's recovery prompt shows every file's name** (GitHub #180).
+
 ## [1.61.0] - 2026-12-23
 
 Kitab can remember a locked PDF's password, shows the files inside a PDF, and is more careful with what it saves.
