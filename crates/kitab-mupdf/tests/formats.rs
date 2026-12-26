@@ -278,6 +278,86 @@ fn many_chapter_epub(chapters: usize, long: usize) -> Vec<u8> {
     stored_zip(&entries)
 }
 
+/// The same fixed-layout fold-out is landscape on either side of the cover.
+/// Exercise the geometry Kitab reports, the bitmap drawn, and cross-spine links.
+#[test]
+fn fixed_spine_pages_keep_their_own_viewports() {
+    let dir = std::env::temp_dir().join(format!("kitab-mixed-epub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, sizes) in [
+        ("pl", [(320, 640), (760, 320)]),
+        ("lp", [(760, 320), (320, 640)]),
+    ] {
+        let path = dir.join(format!("{name}.epub"));
+        let mut entries = vec![
+            ("mimetype".to_string(), b"application/epub+zip".to_vec()),
+            ("META-INF/container.xml".into(), br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_vec()),
+            ("OPS/book.opf".into(), br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:example:mixed</dc:identifier><dc:title>Shape</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta><meta property="rendition:layout">pre-paginated</meta></metadata><manifest><item id="n" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="a" href="0.xhtml" media-type="application/xhtml+xml"/><item id="b" href="1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#.to_vec()),
+            ("OPS/nav.xhtml".into(), br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Index</title></head><body><nav epub:type="toc"><ol><li><a href="0.xhtml">First</a></li><li><a href="1.xhtml">Second</a></li></ol></nav></body></html>"#.to_vec()),
+        ];
+        for (i, (w, h)) in sizes.iter().enumerate() {
+            let other = 1 - i;
+            let x = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Leaf</title><meta name="viewport" content="width={w}, height={h}"/></head><body><p id="here">Leaf {i}</p><p><a href="{other}.xhtml#here">Other leaf</a></p></body></html>"#
+            );
+            entries.push((format!("OPS/{i}.xhtml"), x.into_bytes()));
+        }
+        std::fs::write(&path, stored_zip(&entries)).unwrap();
+        let (id, info) = engine().open(&path, None).unwrap();
+        assert!(!info.reflowable);
+        assert_eq!(info.page_count, 2);
+        assert_eq!(
+            info.outline.iter().map(|x| x.page).collect::<Vec<_>>(),
+            vec![Some(0), Some(1)]
+        );
+        for (i, (w, h)) in sizes.into_iter().enumerate() {
+            let s = info.page_sizes[i];
+            assert_eq!((s.w, s.h), ((w + 40) as f32, (h + 40) as f32));
+            let bmp = engine()
+                .render(
+                    id,
+                    RenderRequest {
+                        page: i as u32,
+                        scale: 1.,
+                        rotation: 0,
+                        tile: None,
+                        generation: 0,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!((bmp.width, bmp.height), (w + 40, h + 40));
+            assert!(ink_ratio(&bmp) > 0.);
+            let other = 1 - i as u32;
+            assert!(
+                engine().links(id, i as u32).unwrap().iter().any(
+                    |l| matches!(l.target,kitab_core::LinkTarget::Page{page,..} if page==other)
+                )
+            );
+        }
+        let original = page_one(id);
+        engine().close(id);
+        // The height retry belongs to the overflowing leaf, not its neighbour.
+        let (_, second) = entries.last_mut().unwrap();
+        let x = std::str::from_utf8(second).unwrap().replace(
+            "</body>",
+            &(String::from("<p>A long illustrated caption.</p>").repeat(48) + "</body>"),
+        );
+        *second = x.into_bytes();
+        std::fs::write(&path, stored_zip(&entries)).unwrap();
+        let (id, overflow) = engine().open(&path, None).unwrap();
+        assert!(overflow.page_count > 2);
+        let unchanged = page_one(id);
+        assert_eq!(
+            (unchanged.width, unchanged.height),
+            (original.width, original.height)
+        );
+        engine().close(id);
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn a_book_of_thousands_of_chapters_opens_promptly() {
     // MuPDF finds an EPUB's page n by counting the pages of every chapter

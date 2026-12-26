@@ -55,6 +55,43 @@ fn document_ptr(doc: &Document) -> Option<*mut fz_document> {
     parse_inner(&format!("{doc:?}"), "Document").map(|p| p as *mut fz_document)
 }
 
+unsafe extern "C" {
+    fn kitab_epub_set_spine_sizes(
+        ctx: *mut fz_context,
+        doc: *mut fz_document,
+        sizes: *const [f32; 2],
+        len: usize,
+    ) -> i32;
+    fn kitab_epub_get_page_sizes(doc: *mut fz_document, out: *mut [f32; 2], len: usize) -> i32;
+}
+
+/// Set one page box per spine item. A book the native engine couldn't map
+/// one-to-one stays on its ordinary fallback layout.
+pub(crate) fn set_spine_sizes(doc: &mut Document, sizes: &[[f32; 2]]) {
+    if let (Some(ctx), Some(raw)) = (context_ptr(), document_ptr(doc)) {
+        // SAFETY: both pointers stay live for the call. C checks the document
+        // type and chapter count before copying the borrowed slice; no throws.
+        unsafe {
+            kitab_epub_set_spine_sizes(ctx, raw, sizes.as_ptr(), sizes.len());
+        }
+    }
+}
+
+/// Bounds actually used by the renderer for a mixed fixed-layout book.
+pub(crate) fn fixed_page_sizes(doc: &Document, pages: usize) -> Option<Vec<kitab_core::SizePt>> {
+    let raw = document_ptr(doc)?;
+    let mut boxes = vec![[0.0; 2]; pages];
+    // SAFETY: the live document is borrowed, out owns pages initialized
+    // pairs, and C only copies cached values after checking the length.
+    let ok = unsafe { kitab_epub_get_page_sizes(raw, boxes.as_mut_ptr(), pages) };
+    (ok != 0).then(|| {
+        boxes
+            .into_iter()
+            .map(|[w, h]| kitab_core::SizePt { w, h })
+            .collect()
+    })
+}
+
 /// What the document allows, by MuPDF's own rules (an owner-password unlock
 /// grants everything). `None` if the pointers could not be read.
 pub(crate) fn permissions(doc: &Document) -> Option<kitab_core::Permissions> {

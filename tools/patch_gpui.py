@@ -709,6 +709,7 @@ struct WindowInvalidatorInner {"""),
     mupdf_locked_pdfs()
     mupdf_shared_store()
     mupdf_book_style()
+    mupdf_epub_spine_sizes()
     mupdf_combo_labels()
     mupdf_list_highlights()
     mupdf_soft_hyphen()
@@ -1969,6 +1970,34 @@ def mupdf_book_style() -> None:
         s = s.replace(old, new)
     path.write_text(s, encoding="utf8", newline="")
     print("patched MuPDF: a book's own style")
+
+
+def mupdf_epub_spine_sizes() -> None:
+    """A pre-paginated EPUB can have both a portrait cover and a fold-out.
+    The host supplies validated per-chapter dimensions; other documents
+    still use MuPDF's ordinary whole-document layout (GitHub #129)."""
+    path = ROOT / "vendor" / "mupdf-sys-0.8.0" / "mupdf" / "source" / "html" / "epub-doc.c"
+    s = path.read_text(encoding="utf8")
+    hooks = (ROOT / "tools" / "mupdf_epub_spine_sizes.c").read_text(encoding="utf8")
+    for old, new in [
+        ("\tint number;\n\tepub_chapter *next;",
+         "\tint number;\n\tfloat kitab_w, kitab_h, kitab_bound_w, kitab_bound_h;\n"
+         "\tint kitab_pages;\n\tepub_chapter *next;"),
+        ("\t\tch->number = i;", "\t\tch->number = i;\n\t\tch->kitab_w = ch->kitab_h = 0;\n\t\tch->kitab_pages = 0;"),
+        ("\t\tfz_layout_html(ctx, html, doc->layout_w, doc->layout_h, doc->layout_em);",
+         "\t\tfz_layout_html(ctx, html, ch->kitab_w ? ch->kitab_w : doc->layout_w,\n"
+         "\t\t\tch->kitab_h ? ch->kitab_h : doc->layout_h, doc->layout_em);\n"
+         "\t\tif (ch->kitab_w) {\n"
+         "\t\t\tch->kitab_bound_w = html->page_w + html->page_margin[L] + html->page_margin[R];\n"
+         "\t\t\tch->kitab_bound_h = html->page_h + html->page_margin[T] + html->page_margin[B];\n"
+         "\t\t\tch->kitab_pages = count_laid_out_pages(html);\n\t\t}"),
+        ("static int\nepub_count_chapters(", hooks + "\nstatic int\nepub_count_chapters("),
+    ]:
+        if s.count(old) != 1:
+            sys.exit(f"epub-doc.c: spine-size anchor not found: {old!r}")
+        s = s.replace(old, new)
+    path.write_text(s, encoding="utf8", newline="")
+    print("patched MuPDF: each fixed-layout EPUB page keeps its viewport")
 
 
 def mupdf_soft_hyphen() -> None:

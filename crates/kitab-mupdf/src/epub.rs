@@ -5,8 +5,8 @@
 //! progression direction (right to left for Arabic, Hebrew, manga).
 //!
 //! Kitab's small ZIP reader ([`crate::zip`]) reads only
-//! `META-INF/container.xml`, the OPF and, for fixed layout, the first spine
-//! document. Everything is bounded: the file is hostile (AGENTS.md rule 8).
+//! `META-INF/container.xml`, the OPF and, only for fixed layout, the spine documents
+//! that can declare their own page boxes. Each ZIP read is bounded: the file is hostile (AGENTS.md rule 8).
 //! roxmltree is already in kitab.exe through GPUI.
 
 use crate::zip::Zip;
@@ -18,6 +18,9 @@ pub struct EpubMeta {
     pub fixed_layout: bool,
     /// The fixed-layout viewport in CSS pixels, from the OPF or the first page.
     pub viewport: Option<(f32, f32)>,
+    /// Distinct fixed-layout spine viewports in reading order. Empty for a
+    /// reflowable book or a book whose pages already share the default.
+    pub spine_viewports: Vec<(f32, f32)>,
     pub right_to_left: bool,
     pub spine_items: usize,
 }
@@ -69,6 +72,29 @@ fn viewport_meta(xhtml: &str) -> Option<(f32, f32)> {
     parse_viewport(&tag[c..c + end])
 }
 
+/// A manifest href is a URL; a ZIP entry is not. Drop any fragment or query,
+/// decode once, and resolve the archive member relative to the package.
+fn spine_entry(base: &str, href: &str) -> Option<String> {
+    let href = href.split(['#', '?']).next()?;
+    let name = percent_encoding::percent_decode_str(href)
+        .decode_utf8()
+        .ok()?;
+    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    if name.starts_with('/') || name.is_empty() {
+        return None;
+    }
+    for part in name.split('/') {
+        match part {
+            "." | "" => (),
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 /// Read the package document's facts. `None` when the file isn't a readable EPUB.
 pub fn read(path: &Path) -> Option<EpubMeta> {
     let mut zip = Zip::open_path(path)?;
@@ -100,21 +126,33 @@ pub fn read(path: &Path) -> Option<EpubMeta> {
         .collect();
     meta.spine_items = refs.len();
     if meta.fixed_layout {
-        meta.viewport = opf_viewport.or_else(|| {
-            let href = opf
-                .descendants()
-                .find(|n| {
-                    n.tag_name().name() == "item" && n.attribute("id") == refs.first().copied()
-                })?
-                .attribute("href")?;
-            let base = opf_path.rsplit_once('/').map_or("", |(b, _)| b);
-            let first = if base.is_empty() {
-                href.to_string()
-            } else {
-                format!("{base}/{href}")
-            };
-            viewport_meta(&text(zip.read(&first, MAX_ENTRY)?))
-        });
+        use std::collections::HashMap;
+        let hrefs: HashMap<_, _> = opf
+            .descendants()
+            .filter(|n| n.tag_name().name() == "item")
+            .filter_map(|n| Some((n.attribute("id")?, n.attribute("href")?)))
+            .collect();
+        // Don't search the whole manifest or ZIP directory for every page.
+        let entries: HashMap<_, _> = zip
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.name.clone(), i))
+            .collect();
+        let base = opf_path.rsplit_once('/').map_or("", |(b, _)| b);
+        let pages: Vec<_> = refs
+            .iter()
+            .map(|id| {
+                let href = hrefs.get(id)?;
+                let path = spine_entry(base, href)?;
+                viewport_meta(&text(zip.read_at(*entries.get(&path)?, MAX_ENTRY)?))
+            })
+            .collect();
+        meta.viewport = opf_viewport.or_else(|| pages.first().copied().flatten());
+        let fallback = meta.viewport.unwrap_or((600.0, 800.0));
+        if pages.iter().any(|v| v.unwrap_or(fallback) != fallback) {
+            meta.spine_viewports = pages.into_iter().map(|v| v.unwrap_or(fallback)).collect();
+        }
     }
     Some(meta)
 }
