@@ -300,13 +300,21 @@ fn describe(handle: &Handle, format: Format, page_count: u32, reflowable: bool) 
         Handle::Pdf(pdf) => (0..page_count)
             .map(|i| pdf_page_size(pdf, i).unwrap_or_else(|| page_size(handle, i)))
             .collect(),
-        // Every page of a book MuPDF lays out (EPUB, fixed layout too, FB2,
-        // MOBI, TXT) is the size it was laid out at. Measuring each one cost
+        // A mixed, pre-paginated EPUB records the bounds as its chapters
+        // are laid out. Other book pages use one layout size. Loading each
+        // page just to measure it cost
         // far more than it says: MuPDF finds an EPUB's page n by counting the
         // pages of every chapter before it, walking its chapter list from the
         // start for each, so a 7,500-chapter EPUB took hours to open.
         Handle::Other(doc) if doc.is_reflowable().unwrap_or(false) => {
-            vec![page_size(doc, 0); page_count as usize]
+            if format == Format::Epub
+                && !reflowable
+                && let Some(sizes) = ffi::fixed_page_sizes(doc, page_count as usize)
+            {
+                sizes
+            } else {
+                vec![page_size(doc, 0); page_count as usize]
+            }
         }
         Handle::Other(doc) => (0..page_count).map(|i| page_size(doc, i)).collect(),
     };
@@ -373,6 +381,14 @@ fn fit_fixed_layout(
     let target = i32::try_from(meta.spine_items.max(1)).unwrap_or(i32::MAX);
     for step in 0..=10 {
         let grow = 1.0 + 0.05 * step as f32;
+        if !meta.spine_viewports.is_empty() {
+            let sizes: Vec<_> = meta
+                .spine_viewports
+                .iter()
+                .map(|&(pw, ph)| [pw + 40.0, ph * grow + 40.0])
+                .collect();
+            ffi::set_spine_sizes(doc, &sizes);
+        }
         doc.layout(w + 40.0, h * grow + 40.0, em)?;
         if doc.page_count()? <= target {
             break;

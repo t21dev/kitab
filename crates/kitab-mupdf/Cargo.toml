@@ -21,6 +21,8 @@ unicode-normalization = "0.1"
 # read. Both are already in kitab.exe through GPUI, so they add no size.
 flate2 = "1"
 roxmltree = "0.21"
+# Decode a manifest href before looking it up as a ZIP entry.
+percent-encoding = "2"
 # Comic books in RAR (.cbr): compcol's clean-room RAR 2/3/5 decoders (decode
 # only; no RARLAB unRAR code, whose licence doesn't fit the AGPL). Pure Rust,
 # no dependencies. MIT.
