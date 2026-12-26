@@ -686,3 +686,38 @@ fn references_reach_blocks_as_well_as_sections() {
     assert_eq!(doc.anchor("#inner"), Some(doc.blocks.len() - 1));
     assert_eq!(doc.anchor("#nowhere"), None);
 }
+
+/// A list that runs to the end of the source keeps its last item, nested
+/// lists and trailing blank lines included.
+#[test]
+fn the_last_item_of_a_list_at_the_end_of_the_source_is_kept() {
+    fn lens(doc: &MdDoc) -> Vec<usize> {
+        walk(&doc.blocks)
+            .iter()
+            .filter_map(|b| match b {
+                Block::List { items, .. } => Some(items.len()),
+                _ => None,
+            })
+            .collect()
+    }
+    for src in [
+        "* a\n* b",
+        "* a\n* b\n",
+        "* a\n* b\n\n",
+        ". a\n. b\n",
+        "1. a\n2. b\n",
+    ] {
+        assert_eq!(lens(&parse(src)), [2], "{src:?}");
+    }
+    // The nested list's last item and the outer list's last item.
+    assert_eq!(lens(&parse("* a\n** b\n** c\n* d")), [2, 2]);
+    // A task item at the end keeps its box.
+    let doc = parse("* [x] a\n* [ ] b");
+    let Block::List { items, .. } = &doc.blocks[0] else {
+        panic!("not a list")
+    };
+    assert_eq!(
+        items.iter().map(|i| i.task).collect::<Vec<_>>(),
+        [Some(true), Some(false)]
+    );
+}

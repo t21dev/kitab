@@ -1625,6 +1625,8 @@ impl Ctx {
                     j += 1;
                 }
                 let Some(next) = lines.get(j) else {
+                    // The source ends: this item is the list's last.
+                    items.push(Item { task, blocks });
                     i = j;
                     break 'items;
                 };
