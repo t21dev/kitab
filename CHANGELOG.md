@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The last item of an AsciiDoc list is no longer dropped** when the list is the last thing in the file.
+
 ## [1.70.2] - 2026-12-24
 
 Closing a tab is smooth, and tabs no longer change width when you go to Home and back.
