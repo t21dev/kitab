@@ -15,17 +15,21 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::CStr;
+use std::cell::{Cell, RefCell};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::null_mut;
+use std::sync::{Arc, Once};
 
 use mupdf::document::Location;
 use mupdf::link::LinkDestination;
 use mupdf::{Context, Document, Outline};
 use mupdf_sys::{
-    fz_context, fz_count_chapter_pages, fz_count_chapters, fz_document, fz_drop_outline,
-    fz_has_permission, fz_is_external_link, fz_outline, fz_permission, fz_shrink_store,
-    mupdf_drop_error, mupdf_error_t, mupdf_load_outline, mupdf_resolve_link_dest, pdf_specifics,
-    pdf_was_repaired,
+    FZ_ERROR_UNSUPPORTED, fz_archive, fz_context, fz_count_chapter_pages, fz_count_chapters,
+    fz_document, fz_document_handler, fz_document_recognize_state_free_fn, fz_drop_outline,
+    fz_drop_stream, fz_has_permission, fz_is_external_link, fz_new_stream,
+    fz_open_document_with_stream, fz_outline, fz_permission, fz_register_document_handler,
+    fz_shrink_store, fz_stream, fz_throw, mupdf_drop_error, mupdf_error_t, mupdf_load_outline,
+    mupdf_resolve_link_dest, pdf_specifics, pdf_was_repaired,
 };
 
 /// Parse `"<name> { inner: 0x<hex> }"` into the pointer value.
@@ -304,6 +308,171 @@ pub(crate) fn clean_obj(obj: &mupdf::pdf::PdfObject) -> bool {
     true
 }
 
+// ─── zero-copy shared-bytes document opening ────────────────────────────
+
+#[allow(clippy::unnecessary_cast)]
+const UNSUPPORTED: c_int = FZ_ERROR_UNSUPPORTED as c_int;
+
+/// Private MIME type recognized only while [`open_shared_bytes`] is active.
+const SHARED_MAGIC: &CStr = c"application/x-kitab-shared-bytes";
+
+struct PendingShared {
+    bytes: Arc<Vec<u8>>,
+    magic: CString,
+}
+
+thread_local! {
+    static PENDING_SHARED: RefCell<Option<PendingShared>> = const { RefCell::new(None) };
+    static PENDING_ARMED: Cell<bool> = const { Cell::new(false) };
+    static PENDING_STREAM: Cell<*mut fz_stream> = const { Cell::new(null_mut()) };
+}
+
+/// Register the shared-bytes MuPDF handler once. Call before any worker opens
+/// a document (MuPDF's handler list is shared and unlocked).
+pub(crate) fn register_shared_bytes() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let names: &'static mut [*const c_char; 2] =
+            Box::leak(Box::new([SHARED_MAGIC.as_ptr(), std::ptr::null()]));
+        let types: &'static mut [*const c_char; 2] =
+            Box::leak(Box::new([SHARED_MAGIC.as_ptr(), std::ptr::null()]));
+        let handler: &'static fz_document_handler = Box::leak(Box::new(fz_document_handler {
+            recognize: None,
+            open: Some(open_shared),
+            extensions: names.as_mut_ptr(),
+            mimetypes: types.as_mut_ptr(),
+            recognize_content: Some(recognize_shared),
+            wants_dir: 0,
+            wants_file: 0,
+            fin: None,
+        }));
+        if let Some(ctx) = context_ptr() {
+            // SAFETY: valid context; the leaked handler lives for the process.
+            unsafe { fz_register_document_handler(ctx, handler) };
+        }
+    });
+}
+
+/// Open a MuPDF [`Document`] directly over `bytes` without copying the buffer.
+/// The underlying `fz_stream` owns a clone of `bytes` until MuPDF drops it.
+pub(crate) fn open_shared_bytes(
+    bytes: Arc<Vec<u8>>,
+    magic: &str,
+) -> Result<Document, mupdf::Error> {
+    register_shared_bytes();
+    let c_magic = CString::new(magic)?;
+    PENDING_SHARED.with(|p| {
+        *p.borrow_mut() = Some(PendingShared {
+            bytes,
+            magic: c_magic,
+        });
+    });
+    PENDING_STREAM.with(|s| s.set(null_mut()));
+    PENDING_ARMED.with(|a| a.set(true));
+    let result = Document::from_bytes(&[], SHARED_MAGIC.to_str().unwrap_or_default());
+    PENDING_ARMED.with(|a| a.set(false));
+    let stm = PENDING_STREAM.with(|s| s.replace(null_mut()));
+    if !stm.is_null()
+        && let Some(ctx) = context_ptr()
+    {
+        // SAFETY: `stm` was created by `fz_new_stream` on this thread; if
+        // opening succeeded, the document called `fz_keep_stream`, and if it
+        // failed this drops the sole reference and frees the `Arc`.
+        unsafe { fz_drop_stream(ctx, stm) };
+    }
+    PENDING_SHARED.with(|p| p.borrow_mut().take());
+    result
+}
+
+unsafe extern "C" fn recognize_shared(
+    _ctx: *mut fz_context,
+    _handler: *const fz_document_handler,
+    _stream: *mut fz_stream,
+    _dir: *mut fz_archive,
+    _state: *mut *mut c_void,
+    _free: *mut fz_document_recognize_state_free_fn,
+) -> c_int {
+    if PENDING_ARMED.with(Cell::get) {
+        100
+    } else {
+        0
+    }
+}
+
+unsafe extern "C" fn open_shared(
+    ctx: *mut fz_context,
+    _handler: *const fz_document_handler,
+    _stream: *mut fz_stream,
+    _accel: *mut fz_stream,
+    _dir: *mut fz_archive,
+    _state: *mut c_void,
+) -> *mut fz_document {
+    PENDING_ARMED.with(|a| a.set(false));
+    let payload = PENDING_SHARED.with(|p| {
+        let borrow = p.borrow();
+        let pending = borrow.as_ref()?;
+        let ptr = pending.bytes.as_ptr();
+        let len = pending.bytes.len();
+        let magic = pending.magic.as_ptr();
+        let state = Box::into_raw(Box::new(Arc::clone(&pending.bytes))).cast::<c_void>();
+        Some((ptr, len, magic, state))
+    });
+    let Some((ptr, len, magic, state)) = payload else {
+        // SAFETY: inside MuPDF's open, which catches; no Drop values alive.
+        unsafe { fz_throw(ctx, UNSUPPORTED, c"no shared bytes to open".as_ptr()) }
+    };
+    // SAFETY: `fz_new_stream` calls `drop_shared(ctx, state)` on OOM.
+    // `ptr..ptr+len` stays valid for the lifetime of the `Arc` in `state`,
+    // `magic` stays valid in `PENDING_SHARED` until `open_shared_bytes`
+    // returns, and no Drop values live across `fz_open_document_with_stream`.
+    unsafe {
+        let stm = fz_new_stream(ctx, state, Some(next_shared), Some(drop_shared));
+        (*stm).seek = Some(seek_shared);
+        (*stm).rp = ptr.cast_mut();
+        (*stm).wp = ptr.add(len).cast_mut();
+        (*stm).pos = i64::try_from(len).unwrap_or(i64::MAX);
+        PENDING_STREAM.with(|s| s.set(stm));
+        fz_open_document_with_stream(ctx, magic, stm)
+    }
+}
+
+unsafe extern "C" fn next_shared(
+    _ctx: *mut fz_context,
+    _stm: *mut fz_stream,
+    _max: usize,
+) -> c_int {
+    -1
+}
+
+unsafe extern "C" fn seek_shared(
+    _ctx: *mut fz_context,
+    stm: *mut fz_stream,
+    mut offset: i64,
+    whence: c_int,
+) {
+    // SAFETY: `stm` is a live memory stream created by `open_shared`, with
+    // `rp` within `[wp - pos, wp]`.
+    unsafe {
+        let remaining = (*stm).wp.offset_from((*stm).rp) as i64;
+        let pos = (*stm).pos - remaining;
+        if whence == 1 {
+            offset = pos.saturating_add(offset);
+        } else if whence == 2 {
+            offset = (*stm).pos.saturating_add(offset);
+        }
+        let target = offset.clamp(0, (*stm).pos);
+        let back = usize::try_from((*stm).pos - target).unwrap_or(0);
+        (*stm).rp = (*stm).wp.sub(back);
+    }
+}
+
+unsafe extern "C" fn drop_shared(_ctx: *mut fz_context, state: *mut c_void) {
+    if !state.is_null() {
+        // SAFETY: `state` came from `Box::into_raw(Box::new(Arc<Vec<u8>>))`.
+        unsafe { drop(Box::from_raw(state.cast::<Arc<Vec<u8>>>())) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +503,21 @@ mod tests {
             parse_inner(&format!("{obj:?}"), "PdfObject").is_some(),
             "{obj:?}"
         );
+    }
+
+    #[test]
+    fn shared_bytes_releases_arc_on_drop_and_error() {
+        let bad = Arc::new(b"not a pdf".to_vec());
+        assert!(open_shared_bytes(bad.clone(), "file.pdf").is_err());
+        assert_eq!(Arc::strong_count(&bad), 1);
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/pdf/01-text-outline.pdf");
+        let good = Arc::new(std::fs::read(&path).expect("fixture"));
+        let doc = open_shared_bytes(good.clone(), "file.pdf").expect("opens");
+        assert!(doc.is_pdf());
+        assert!(Arc::strong_count(&good) >= 2);
+        drop(doc);
+        assert_eq!(Arc::strong_count(&good), 1);
     }
 }

@@ -579,7 +579,7 @@ impl Workspace {
         if !r.is_pdf() {
             return;
         }
-        let (src, unlock) = (r.path.clone(), r.unlock());
+        let (src, unlock, doc) = (r.path.clone(), r.unlock(), r.doc_handle());
         let (marks, edits) = r.pending_marks();
         if marks.is_empty() && edits.is_empty() {
             self.toast(
@@ -590,8 +590,13 @@ impl Workspace {
             );
             return;
         }
-        let rx =
-            cx.prompt_for_new_path(&dir_of(&src), Some(&format!("{} (marked).pdf", stem(&src))));
+        let dir = dir_of(&src);
+        let start_dir = dir
+            .ancestors()
+            .find(|a| a.is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or(dir);
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&format!("{} (marked).pdf", stem(&src))));
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let picked = rx.await;
@@ -612,9 +617,17 @@ impl Workspace {
             }
             let result = cx
                 .background_spawn(async move {
-                    engine
-                        .write_marks(&src, unlock.as_deref(), &marks, &edits, &out)
-                        .map(|_| out)
+                    let written = match doc.and_then(|d| engine.doc_bytes(d)) {
+                        Some(bytes) => engine.write_marks_from_bytes(
+                            &bytes,
+                            unlock.as_deref(),
+                            &marks,
+                            &edits,
+                            &out,
+                        ),
+                        None => engine.write_marks(&src, unlock.as_deref(), &marks, &edits, &out),
+                    };
+                    written.map(|_| out)
                 })
                 .await;
             let _ = this.update(cx, |ws, cx| {

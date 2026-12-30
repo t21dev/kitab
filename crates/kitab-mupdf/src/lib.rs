@@ -76,7 +76,10 @@ use kitab_core::{
     Bitmap, BookLayout, DocInfo, FindHit, FindOptions, Link, OpenError, RenderRequest,
 };
 
-pub use doc::{MAX_PAGES, MAX_PIXELS, MAX_SIDE_PX, REFLOW_EM, REFLOW_H, REFLOW_W, ink_ratio};
+pub use doc::{
+    IN_MEMORY_MAX_BYTES, MAX_PAGES, MAX_PIXELS, MAX_SIDE_PX, REFLOW_EM, REFLOW_H, REFLOW_W,
+    ink_ratio,
+};
 
 /// Every entry of the ZIP at `path`, unpacked, each at most `max` bytes;
 /// `None` if it isn't a ZIP this reader understands or an entry is too big.
@@ -142,6 +145,8 @@ struct DocEntry {
     /// and is dropped with the document (AGENTS.md rule 13).
     path: PathBuf,
     password: Option<String>,
+    /// Shared bytes when opened from memory, reused across helpers and restyle.
+    bytes: Option<Arc<Vec<u8>>>,
     page_count: u32,
     /// The layout a book is at; helpers open it the same way.
     layout: BookLayout,
@@ -203,6 +208,7 @@ impl Engine {
         // CBR, CB7 and DjVu draw through a handler of Kitab's own: added
         // before any worker opens a document (MuPDF's list isn't locked).
         source::register();
+        ffi::register_shared_bytes();
         Engine {
             workers: Mutex::new(vec![None; threads]),
             inflight: (0..threads).map(|_| AtomicU64::new(0)).collect(),
@@ -345,12 +351,13 @@ impl Engine {
         let (keep_path, keep_password) = (path.clone(), password.clone());
         let opened = self
             .call(worker, None, move |state| {
-                let (doc, info) = doc::open(&path, password.as_deref(), layout)?;
+                let (doc, info) = doc::open(&path, password.as_deref(), layout, None)?;
+                let bytes = doc.bytes.clone();
                 state.docs.insert(id, DocSlot { doc, crashes: 0 });
-                Ok(info)
+                Ok((info, bytes))
             })
             .map_err(OpenError::Failed)?;
-        let info: DocInfo = opened?;
+        let (info, bytes): (DocInfo, Option<Arc<Vec<u8>>>) = opened?;
         lock(&self.docs).insert(
             id,
             DocEntry {
@@ -358,6 +365,7 @@ impl Engine {
                 helpers: self.helpers_for(worker),
                 path: keep_path,
                 password: keep_password,
+                bytes,
                 page_count: info.page_count,
                 layout,
                 generation: Arc::new(AtomicU64::new(0)),
@@ -365,6 +373,11 @@ impl Engine {
             },
         );
         Ok((id, info))
+    }
+
+    /// The shared file bytes of an open document when loaded into memory.
+    pub fn doc_bytes(&self, doc: DocId) -> Option<Arc<Vec<u8>>> {
+        lock(&self.docs).get(&doc).and_then(|e| e.bytes.clone())
     }
 
     /// Up to [`RENDER_HELPERS`] other workers, starting after `worker`.
@@ -388,6 +401,7 @@ impl Engine {
             bool,
             PathBuf,
             Option<String>,
+            Option<Arc<Vec<u8>>>,
             BookLayout,
             Vec<kitab_core::FieldEdit>,
         ),
@@ -414,6 +428,7 @@ impl Engine {
             helper,
             e.path.clone(),
             e.password.clone(),
+            if helper { e.bytes.clone() } else { None },
             e.layout,
             // Only a helper might open the file afresh and need them.
             if helper { e.form.clone() } else { Vec::new() },
@@ -454,7 +469,7 @@ impl Engine {
         if stale() {
             return Ok(None);
         }
-        let (worker, helper, path, password, layout, form) = self.render_worker(doc)?;
+        let (worker, helper, path, password, bytes, layout, form) = self.render_worker(doc)?;
         let stale_on_worker = stale.clone();
         let counter = &self.inflight[worker];
         counter.fetch_add(1, Ordering::Relaxed);
@@ -464,7 +479,7 @@ impl Engine {
                 return Ok::<_, String>(None);
             }
             if helper && !state.docs.contains_key(&doc) {
-                let mut opened = doc::open_doc(&path, password.as_deref(), layout)
+                let mut opened = doc::open_doc(&path, password.as_deref(), layout, bytes)
                     .map_err(|e| format!("a render helper could not open the file: {e:?}"))?;
                 // The form as the reader has filled it in so far.
                 let pages = opened.page_count;
@@ -516,7 +531,7 @@ impl Engine {
     /// Set a new generation afterwards so pages drawn at the old layout are
     /// dropped.
     pub fn relayout(&self, doc: DocId, layout: BookLayout) -> Result<DocInfo, String> {
-        let (worker, helpers, path, password, old) = {
+        let (worker, helpers, path, password, bytes, old) = {
             let docs = lock(&self.docs);
             let e = docs
                 .get(&doc)
@@ -526,6 +541,7 @@ impl Engine {
                 e.helpers.clone(),
                 e.path.clone(),
                 e.password.clone(),
+                e.bytes.clone(),
                 e.layout,
             )
         };
@@ -541,8 +557,8 @@ impl Engine {
                 if !slot.doc.reflowable || !layout.is_valid() {
                     return Err("only a book can be restyled, at a valid layout".to_string());
                 }
-                let (fresh, info) =
-                    doc::open(&path, password.as_deref(), layout).map_err(|e| format!("{e:?}"))?;
+                let (fresh, info) = doc::open(&path, password.as_deref(), layout, bytes)
+                    .map_err(|e| format!("{e:?}"))?;
                 slot.doc = fresh;
                 Ok(info)
             } else {

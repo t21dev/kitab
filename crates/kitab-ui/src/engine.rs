@@ -299,6 +299,22 @@ pub trait DocEngine: Send + Sync + 'static {
         let _ = (src, password, marks, edits, out);
         Err("this engine can't save marks".into())
     }
+    /// Write `marks` into a PDF already held in memory and put it at `out`.
+    fn write_marks_from_bytes(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        marks: &[kitab_core::Mark],
+        edits: &[kitab_core::AnnotEdit],
+        out: &Path,
+    ) -> Result<usize, String> {
+        let _ = (bytes, password, marks, edits, out);
+        Err("this engine can't save marks".into())
+    }
+    /// The shared file bytes of an open document when held in memory.
+    fn doc_bytes(&self, _doc: DocHandle) -> Option<std::sync::Arc<Vec<u8>>> {
+        None
+    }
     /// Write `pages` of an open document to a new PDF at `out` (vector pages
     /// as laid out now): what macOS and Linux print through CUPS.
     fn write_pdf(&self, doc: DocHandle, pages: &[u32], out: &Path) -> Result<u32, String> {

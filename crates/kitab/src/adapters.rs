@@ -118,6 +118,21 @@ impl DocEngine for MupdfEngine {
         kitab_mupdf::marks::write_marks(src, password, marks, edits, out)
     }
 
+    fn write_marks_from_bytes(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        marks: &[kitab_core::Mark],
+        edits: &[kitab_core::AnnotEdit],
+        out: &Path,
+    ) -> Result<usize, String> {
+        kitab_mupdf::marks::write_marks_from_bytes(bytes, password, marks, edits, out)
+    }
+
+    fn doc_bytes(&self, doc: DocHandle) -> Option<Arc<Vec<u8>>> {
+        self.id(doc).and_then(|id| self.engine.doc_bytes(id))
+    }
+
     fn write_pdf(&self, doc: DocHandle, pages: &[u32], out: &Path) -> Result<u32, String> {
         let id = self.id(doc).ok_or("the document is not open")?;
         self.engine.write_pdf(id, pages.to_vec(), out.to_path_buf())

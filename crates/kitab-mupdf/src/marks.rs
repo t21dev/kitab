@@ -236,24 +236,54 @@ pub fn write_marks(
     edits: &[kitab_core::AnnotEdit],
     out: &Path,
 ) -> Result<usize, String> {
+    validate_marks(marks, edits)?;
+    // Work on a copy beside the target, so a failure leaves both files alone
+    // and the rename at the end is on one volume.
+    let tmp: PathBuf = out.with_extension("pdf.kitab-tmp");
+    std::fs::copy(src, &tmp).map_err(|e| format!("could not copy the PDF: {e}"))?;
+    finish_write_marks(&tmp, password, marks, edits, out)
+}
+
+/// [`write_marks`] using PDF bytes already held in memory (e.g. saving a copy
+/// after the original file or its folder moved).
+pub fn write_marks_from_bytes(
+    src_bytes: &[u8],
+    password: Option<&str>,
+    marks: &[Mark],
+    edits: &[kitab_core::AnnotEdit],
+    out: &Path,
+) -> Result<usize, String> {
+    validate_marks(marks, edits)?;
+    let tmp: PathBuf = out.with_extension("pdf.kitab-tmp");
+    std::fs::write(&tmp, src_bytes).map_err(|e| format!("could not write the PDF: {e}"))?;
+    finish_write_marks(&tmp, password, marks, edits, out)
+}
+
+fn validate_marks(marks: &[Mark], edits: &[kitab_core::AnnotEdit]) -> Result<(), String> {
     if marks.is_empty() && edits.is_empty() {
         return Err("there are no marks to save".into());
     }
     if marks.iter().any(|m| !m.is_valid()) {
         return Err("a mark is damaged".into());
     }
-    // Work on a copy beside the target, so a failure leaves both files alone
-    // and the rename at the end is on one volume.
-    let tmp: PathBuf = out.with_extension("pdf.kitab-tmp");
-    std::fs::copy(src, &tmp).map_err(|e| format!("could not copy the PDF: {e}"))?;
-    let result = annotate(&tmp, password, marks, edits);
+    Ok(())
+}
+
+fn finish_write_marks(
+    tmp: &Path,
+    password: Option<&str>,
+    marks: &[Mark],
+    edits: &[kitab_core::AnnotEdit],
+    out: &Path,
+) -> Result<usize, String> {
+    let result = annotate(tmp, password, marks, edits);
     match result {
-        Ok(n) => std::fs::rename(&tmp, out).map(|_| n).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
+        Ok(n) => std::fs::rename(tmp, out).map(|_| n).map_err(|e| {
+            let _ = std::fs::remove_file(tmp);
             format!("could not save the PDF: {e}")
         }),
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(tmp);
             Err(e)
         }
     }

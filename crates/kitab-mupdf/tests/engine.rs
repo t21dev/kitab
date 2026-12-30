@@ -856,3 +856,115 @@ fn a_highlight_keeps_the_box_of_each_line() {
         .collect();
     assert_eq!(boxes, [[120, 30, 60, 20], [20, 80, 60, 20]]);
 }
+
+/// GitHub #96: an open PDF holds no OS file handle, so renaming or moving its
+/// containing folder succeeds (including on Windows), parallel render helpers
+/// still reopen from the shared bytes, search still works, and marks can be
+/// saved to a copy from the in-memory bytes.
+#[test]
+fn moving_folder_of_open_pdf_succeeds_and_keeps_rendering_and_saving() {
+    let root = std::env::temp_dir().join(format!("kitab-96-pdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let before = root.join("before");
+    let after = root.join("after");
+    std::fs::create_dir_all(&before).unwrap();
+    let doc_path = before.join("doc.pdf");
+    std::fs::copy(pdf("01-text-outline.pdf"), &doc_path).unwrap();
+
+    let engine = Engine::new(4);
+    let (id, info) = engine.open(&doc_path, None).unwrap();
+    assert!(info.page_count >= 4);
+    let first = engine.render(id, request(0, 0.5)).unwrap().unwrap();
+    assert!(ink_ratio(&first) > 0.0);
+
+    // Move the containing folder while the PDF is open.
+    std::fs::rename(&before, &after).unwrap();
+    assert!(!before.exists() && after.join("doc.pdf").is_file());
+
+    // Force helper workers to lazily open from shared bytes after the move.
+    engine.release_helpers(id);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4u32)
+            .map(|p| {
+                let engine = &engine;
+                s.spawn(move || engine.render(id, request(p, 0.5)).unwrap().unwrap())
+            })
+            .collect();
+        for h in handles {
+            assert!(ink_ratio(&h.join().unwrap()) > 0.0);
+        }
+    });
+
+    // Search still works on the open document.
+    let hits = engine
+        .find(id, "lantern", FindOptions::default(), |_| true)
+        .unwrap();
+    assert!(hits > 0);
+
+    // Save a copy with a mark directly from the shared bytes.
+    let bytes = engine.doc_bytes(id).expect("loaded in memory");
+    let out = root.join("marked.pdf");
+    let mark = kitab_core::Mark {
+        page: 0,
+        shape: kitab_core::MarkShape::Note {
+            at: kitab_core::PointPt { x: 100.0, y: 100.0 },
+            text: "kept after move".into(),
+        },
+        color: kitab_core::Rgb8 {
+            r: 255,
+            g: 220,
+            b: 0,
+        },
+        width: 1.0,
+        opacity: 1.0,
+    };
+    let written =
+        kitab_mupdf::marks::write_marks_from_bytes(&bytes, None, &[mark], &[], &out).unwrap();
+    assert_eq!(written, 1);
+    let (saved_id, _) = engine.open(&out, None).unwrap();
+    let annots = engine.annotations(saved_id).unwrap();
+    assert!(
+        annots
+            .iter()
+            .any(|a| a.text.as_deref() == Some("kept after move"))
+    );
+
+    engine.close(saved_id);
+    engine.close(id);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// GitHub #96: a reflowable EPUB opened from shared bytes lets its folder move
+/// while open and still restyles and renders afterwards.
+#[test]
+fn moving_folder_of_open_epub_allows_restyle_and_render() {
+    let root = std::env::temp_dir().join(format!("kitab-96-epub-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let before = root.join("before");
+    let after = root.join("after");
+    std::fs::create_dir_all(&before).unwrap();
+    let book_path = before.join("book.epub");
+    std::fs::copy(epub("01-epub3-basic.epub"), &book_path).unwrap();
+
+    let engine = Engine::new(2);
+    let (id, info) = engine.open(&book_path, None).unwrap();
+    assert!(info.reflowable);
+
+    std::fs::rename(&before, &after).unwrap();
+    assert!(!before.exists() && after.join("book.epub").is_file());
+
+    let styled = kitab_core::BookLayout {
+        style: kitab_core::BookStyle {
+            line_spacing: Some(2.0),
+            ..kitab_core::BookStyle::DEFAULT
+        },
+        ..kitab_core::BookLayout::DEFAULT
+    };
+    let relaid = engine.relayout(id, styled).unwrap();
+    assert!(relaid.page_count > 0);
+    let bmp = engine.render(id, request(0, 0.5)).unwrap().unwrap();
+    assert!(ink_ratio(&bmp) > 0.0);
+
+    engine.close(id);
+    let _ = std::fs::remove_dir_all(&root);
+}

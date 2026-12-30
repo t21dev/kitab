@@ -1989,23 +1989,29 @@ impl Reader {
         let password = self.unlock.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, closed) = cx
                 .background_spawn(async move {
+                    if !path.is_file() {
+                        return (
+                            Err("the file moved or was deleted — use Save a copy with marks".into()),
+                            false,
+                        );
+                    }
                     engine.close(doc);
                     let result =
                         engine.write_marks(&path, password.as_deref(), &marks, &edits, &path);
                     if result.is_ok() {
                         library.clear_marks(&path);
                     }
-                    result
+                    (result, true)
                 })
                 .await;
-            let _ = this.update(cx, |r, cx| r.after_save(result, cx));
+            let _ = this.update(cx, |r, cx| r.after_save(result, closed, cx));
         })
         .detach();
     }
 
-    fn after_save(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) {
+    fn after_save(&mut self, result: Result<usize, String>, closed: bool, cx: &mut Context<Self>) {
         self.markup.saving = false;
         if self.closing {
             if let Err(e) = result {
@@ -2037,6 +2043,10 @@ impl Reader {
                 self.markup.note =
                     Some(crate::i18n::trf("Couldn't save: {error}", &[("error", &e)]).into());
             }
+        }
+        if !closed {
+            cx.notify();
+            return;
         }
         // Open the file again (it was closed for the save), at the same place.
         self.form.fields.clear();

@@ -28,6 +28,9 @@ pub const MAX_PAGES: u32 = 500_000;
 pub const MAX_SIDE_PX: u32 = 32_768;
 /// Most pixels in one rendered bitmap: 64 Mpx, 256 MB of BGRA. Ask for tiles beyond that.
 pub const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// Files up to this size are read into memory once and shared across workers,
+/// so no OS file handle stays open while reading (GitHub #96).
+pub const IN_MEMORY_MAX_BYTES: u64 = 64 << 20;
 /// Outline entries kept, and how deep the tree may go.
 const MAX_OUTLINE_ITEMS: usize = 100_000;
 const MAX_OUTLINE_DEPTH: usize = 64;
@@ -75,10 +78,20 @@ pub(crate) struct OpenDoc {
     /// A comic in RAR or 7z, or a DjVu file, that Kitab reads itself (its
     /// pages draw through MuPDF; a DjVu text layer is read from here).
     pub source: Option<std::sync::Arc<crate::source::Source>>,
+    /// Shared file bytes when opened from memory (reused by render helpers,
+    /// book restyling, and saving a copy if the file moved).
+    pub bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 fn failed(e: impl std::fmt::Display) -> OpenError {
     OpenError::Failed(e.to_string())
+}
+
+/// Whether the buffer starts like a PDF (`%PDF-` in its first KiB, as readers accept).
+fn sniff_pdf_bytes(head: &[u8]) -> bool {
+    head[..head.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
 }
 
 /// Whether the file starts like a PDF (`%PDF-` in its first KiB, as readers accept).
@@ -88,7 +101,21 @@ fn sniff_pdf(path: &Path) -> bool {
         return false;
     };
     let n = f.read(&mut head).unwrap_or(0);
-    head[..n].windows(5).any(|w| w == b"%PDF-")
+    sniff_pdf_bytes(&head[..n])
+}
+
+/// Format hint for MuPDF's stream opener.
+fn magic_for(format: Format, ext: &str) -> String {
+    match format {
+        Format::Pdf => "file.pdf".to_string(),
+        Format::Xps => "file.xps".to_string(),
+        Format::Epub => "file.epub".to_string(),
+        Format::Mobi => "file.mobi".to_string(),
+        Format::Fb2 => "file.fb2".to_string(),
+        Format::Txt => "file.txt".to_string(),
+        Format::Cbz | Format::Cbr | Format::Cb7 if ext.is_empty() => "file.cbz".to_string(),
+        _ => format!("file.{}", ext.to_ascii_lowercase()),
+    }
 }
 
 /// Open `path` and describe it fully. Runs on a worker.
@@ -96,8 +123,9 @@ pub(crate) fn open(
     path: &Path,
     password: Option<&str>,
     layout: BookLayout,
+    cached: Option<std::sync::Arc<Vec<u8>>>,
 ) -> Result<(OpenDoc, DocInfo), OpenError> {
-    let doc = open_doc(path, password, layout)?;
+    let doc = open_doc(path, password, layout, cached)?;
     let mut info = describe(&doc.pdf, doc.format, doc.page_count, doc.reflowable);
     info.right_to_left = doc.right_to_left;
     if let Some(crate::source::Source::Djvu(d)) = doc.source.as_deref() {
@@ -113,17 +141,24 @@ pub(crate) fn open_doc(
     path: &Path,
     password: Option<&str>,
     layout: BookLayout,
+    cached: Option<std::sync::Arc<Vec<u8>>>,
 ) -> Result<OpenDoc, OpenError> {
     if !layout.is_valid() {
         return Err(failed("bad book layout"));
     }
-    match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return Err(OpenError::Unsupported),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(OpenError::NotFound),
-        Err(e) => return Err(failed(e)),
-    }
-    let looks_like_pdf = sniff_pdf(path);
+    let file_len = match &cached {
+        Some(bytes) => bytes.len() as u64,
+        None => match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => return Err(OpenError::Unsupported),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(OpenError::NotFound),
+            Err(e) => return Err(failed(e)),
+        },
+    };
+    let looks_like_pdf = match &cached {
+        Some(bytes) => sniff_pdf_bytes(bytes),
+        None => sniff_pdf(path),
+    };
     let by_name = path
         .extension()
         .and_then(|e| e.to_str())
@@ -158,7 +193,10 @@ pub(crate) fn open_doc(
         .ok_or_else(|| failed("path is not valid Unicode"))?;
     // What MuPDF doesn't read from an EPUB's package document.
     let meta = (format == Format::Epub)
-        .then(|| crate::epub::read(path))
+        .then(|| match &cached {
+            Some(bytes) => crate::epub::read_bytes(bytes),
+            None => crate::epub::read(path),
+        })
         .flatten();
     // Flowing books take the reader's typography; fixed-layout books, comics,
     // XPS and PDF keep their own. The lock is held through the first layout.
@@ -178,17 +216,24 @@ pub(crate) fn open_doc(
     // Comics in RAR and 7z (whatever the extension says), ZIP comics with
     // WebP pages (MuPDF's reader skips those, GitHub #18) and DjVu draw
     // through Kitab's own page source; other ZIP and TAR comics stay with MuPDF's.
-    let own_source = match format {
-        Format::Djvu => Some(true),
-        Format::Cbz | Format::Cbr | Format::Cb7 => match crate::comic::sniff_file(path) {
-            crate::comic::Kind::Rar | crate::comic::Kind::SevenZ => Some(false),
-            crate::comic::Kind::Mupdf if crate::comic::zip_file_needs_kitab(path) => Some(false),
-            crate::comic::Kind::Mupdf => None,
-            crate::comic::Kind::Unknown => return Err(OpenError::Unsupported),
-        },
-        _ => None,
+    let own_source = if cached.is_some() {
+        None
+    } else {
+        match format {
+            Format::Djvu => Some(true),
+            Format::Cbz | Format::Cbr | Format::Cb7 => match crate::comic::sniff_file(path) {
+                crate::comic::Kind::Rar | crate::comic::Kind::SevenZ => Some(false),
+                crate::comic::Kind::Mupdf if crate::comic::zip_file_needs_kitab(path) => {
+                    Some(false)
+                }
+                crate::comic::Kind::Mupdf => None,
+                crate::comic::Kind::Unknown => return Err(OpenError::Unsupported),
+            },
+            _ => None,
+        }
     };
     let mut source = None;
+    let mut bytes = None;
     let mut doc = match own_source {
         Some(djvu) => match crate::source::open(path, djvu) {
             Ok((doc, s)) => {
@@ -197,11 +242,31 @@ pub(crate) fn open_doc(
             }
             Err(e) => return Err(failed(e)),
         },
-        None => match Document::open(file) {
-            Ok(doc) => doc,
-            Err(_) if format != Format::Pdf => return Err(OpenError::Unsupported),
-            Err(e) => return Err(failed(e)),
-        },
+        None => {
+            let shared = match cached {
+                Some(data) => Some(data),
+                None if !printable && file_len <= IN_MEMORY_MAX_BYTES => {
+                    Some(std::sync::Arc::new(std::fs::read(path).map_err(failed)?))
+                }
+                None => None,
+            };
+            let opened = match shared {
+                Some(data) => {
+                    let magic = magic_for(format, ext);
+                    let res = ffi::open_shared_bytes(data.clone(), &magic);
+                    if res.is_ok() {
+                        bytes = Some(data);
+                    }
+                    res
+                }
+                None => Document::open(file),
+            };
+            match opened {
+                Ok(doc) => doc,
+                Err(_) if format != Format::Pdf => return Err(OpenError::Unsupported),
+                Err(e) => return Err(failed(e)),
+            }
+        }
     };
 
     let mut reflowable = false;
@@ -254,6 +319,7 @@ pub(crate) fn open_doc(
         right_to_left,
         paper: if flows { layout.style.paper } else { None },
         source,
+        bytes,
     })
 }
 
