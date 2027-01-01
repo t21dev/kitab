@@ -243,6 +243,27 @@ fn an_exact_anchor_wins_over_a_trimmed_one() {
 }
 
 #[test]
+fn encoded_heading_links_find_the_right_section() {
+    let doc = parse("# cafc3a9\n\n# Café\n\n# El niño\n\n# 東京\n\n# Café");
+    // In this file the reader passes the '#', from another file just the fragment.
+    assert_eq!(doc.anchor("#caf%C3%A9"), Some(1));
+    assert_eq!(doc.anchor("El%20ni%c3%b1o"), Some(2));
+    assert_eq!(doc.anchor("#%E6%9D%B1%E4%BA%AC"), Some(3));
+    assert_eq!(doc.anchor("#caf%C3%A9-1"), Some(4));
+}
+
+#[test]
+fn heading_escapes_are_read_once_and_literal_percentages_still_work() {
+    let doc = parse("# A B\n\n# A%20B\n\n# 100%FF\n\n# 30%25\n\n# C++ Guide\n\n# 10%zz");
+    assert_eq!(doc.anchor("#A%20B"), Some(0));
+    assert_eq!(doc.anchor("#A%2520B"), Some(1));
+    assert_eq!(doc.anchor("#100%FF"), Some(2));
+    assert_eq!(doc.anchor("#30%25"), Some(3));
+    assert_eq!(doc.anchor("#C++%20Guide"), Some(4));
+    assert_eq!(doc.anchor("#10%zz"), Some(5));
+}
+
+#[test]
 fn anchors_follow_github_slugs() {
     let doc = parse(&fixture("08-links-and-anchors.md"));
     assert!(doc.anchor("#section-a").is_some());

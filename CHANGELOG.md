@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The window opens at the size you left it on Linux with Wayland** (GitHub #238). It was saved, but the next start used the default size.
 - **Code in a book stays monospaced when you choose another typeface** (GitHub #233). The list of fonts under Settings › Reading › Books › Other font now starts with Book's own, to go back to the fonts the book came with.
 - **A fixed-layout EPUB shows each page at its own size** (GitHub #129). A landscape fold-out after a portrait cover, or a portrait page after a landscape one, no longer takes the first page's shape.
+- **Markdown links jump to headings with accents, spaces and non-Latin letters** even when the link uses percent escapes, both in the same note and in another file.
 
 ### Changed
 - **Markdown width is now called Reading width** (Settings › Reading), because it applies to AsciiDoc files too. Its description says which files it's for, and searching Settings for "asciidoc" finds it.

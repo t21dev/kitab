@@ -182,7 +182,19 @@ impl MdDoc {
     /// hyphens are ignored, so links written without GitHub's trailing `-`
     /// (from a trailing emoji) work.
     pub fn anchor(&self, fragment: &str) -> Option<usize> {
-        let want = crate::slugify(fragment.trim_start_matches('#'));
+        let raw = fragment.trim_start_matches('#');
+        // A copied link may spell Café as caf%C3%A9. Decode once, before slugifying.
+        // Keep the old lookup for headings that contain a literal percent escape.
+        match percent_encoding::percent_decode_str(raw).decode_utf8() {
+            Ok(std::borrow::Cow::Owned(decoded)) => {
+                self.find_anchor(&decoded).or_else(|| self.find_anchor(raw))
+            }
+            _ => self.find_anchor(raw),
+        }
+    }
+
+    fn find_anchor(&self, fragment: &str) -> Option<usize> {
+        let want = crate::slugify(fragment);
         let trimmed = want.trim_end_matches('-');
         self.outline
             .iter()

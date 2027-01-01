@@ -3602,6 +3602,7 @@ version = "1.71.0"
 name = "kitab-md"
 version = "1.71.0"
 dependencies = [
+ "percent-encoding",
  "pulldown-cmark",
  "serde_json",
  "syntect",
