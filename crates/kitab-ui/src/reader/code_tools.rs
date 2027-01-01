@@ -215,6 +215,8 @@ pub fn json_path_at(text: &str, at: usize) -> Option<String> {
 /// A quote inside a cell (`5" pipe`) is only a quote, and one that never
 /// closes spoils its own line, not the rest of the file.
 fn split_rows(text: &str, sep: char) -> Vec<Vec<String>> {
+    // A UTF-8 signature before an opening quote is not part of the first field.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows = Vec::new();
     let mut cells = Vec::new();
     let mut cell = String::new();
@@ -245,7 +247,8 @@ fn split_rows(text: &str, sep: char) -> Vec<Vec<String>> {
             }
             c if c == sep && !quoted => cells.push(std::mem::take(&mut cell)),
             '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' if !quoted => {
+            '\r' if quoted => cell.push('\n'),
+            '\r' | '\n' if !quoted => {
                 cells.push(std::mem::take(&mut cell));
                 rows.push(std::mem::take(&mut cells));
             }
@@ -487,6 +490,32 @@ mod tests {
             Some("[\"odd key\"]")
         );
         assert_eq!(json_path_at(text, 0), None);
+    }
+
+    #[test]
+    fn spreadsheet_exports_keep_the_quoted_first_column() {
+        for sep in [',', '\t'] {
+            let csv = format!("\u{feff}\"Last{sep} first\"{sep}City\r\n\"Lee{sep} Sam\"{sep}Quito");
+            assert_eq!(
+                table_markdown(&csv, sep),
+                format!("| Last{sep} first | City |\n| --- | --- |\n| Lee{sep} Sam | Quito |\n")
+            );
+        }
+        assert_eq!(
+            table_markdown("\u{feff}Name,Note\nLee,\u{feff}text", ','),
+            "| Name | Note |\n| --- | --- |\n| Lee | \u{feff}text |\n"
+        );
+    }
+
+    #[test]
+    fn csv_record_and_cell_breaks_accept_cr_lf_and_crlf() {
+        for end in ["\n", "\r", "\r\n"] {
+            let csv = format!("Name,Note{end}Lee,\"one{end}two\"{end}Kim,last{end}");
+            assert_eq!(
+                table_markdown(&csv, ','),
+                "| Name | Note |\n| --- | --- |\n| Lee | one<br>two |\n| Kim | last |\n"
+            );
+        }
     }
 
     #[test]
