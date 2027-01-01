@@ -10,6 +10,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+percent-encoding = "2"
 # MIT. Chosen over comrak for size: no HTML renderer, few dependencies.
 pulldown-cmark = { version = "0.13", default-features = false }
 # MIT. Syntax highlighting for code blocks, with the built-in grammars and the
